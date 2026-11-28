@@ -111,6 +111,12 @@ class LiveViewer:
         self.display_photo = None
         self.fast_photo = None
         self.last_payload = None
+        self.fps_window_start = time.monotonic()
+        self.fps_frames = 0
+        self.fps_draw_seconds = 0.0
+        self.fps = self.draw_ms = self.fps_peak = 0.0
+        self.draw_path = "-"
+        self.frame_size = None
         self.frame_loads = 0
         self.started = time.monotonic()
         self.proof_directory = HERE / "viewer-runs" / f"viewer-{time.time_ns()}"
@@ -695,9 +701,11 @@ class LiveViewer:
                     return
                 self.startup_active = False
                 self._event("startup_screen_replaced_by_hmi")
+            draw_started = time.perf_counter()
             divisor = max(1, math.ceil(width / self.max_frame_width),
                           math.ceil(height / self.max_frame_height))
             displayed = self._fast_frame(payload, header.end(), width, height) if divisor == 1 else None
+            self.draw_path = "Pillow" if displayed is not None else "Tk"
             if displayed is not None:
                 photo = displayed
             else:
@@ -712,6 +720,9 @@ class LiveViewer:
                 self.image_label.configure(image=displayed, text="")
             self.display_photo = displayed
             self.root.update_idletasks()
+            self.fps_frames += 1
+            self.fps_draw_seconds += time.perf_counter() - draw_started
+            self.frame_size = (width, height)
             self.last_frame_stamp = stamp
             self.frame_loads += 1
             self.last_payload = payload
@@ -730,12 +741,34 @@ class LiveViewer:
                 self._event("actual_frame_displayed", dimensions=[width, height],
                             display_dimensions=[displayed.width(), displayed.height()])
                 self._write_verification()
-            if not self.stop_event.is_set() and not self.worker_finished:
-                self.status.set(f"Live · original frame {width} × {height} · Stop or close the window to stop.")
+            self._show_live_status()
         except (OSError, ValueError, tk.TclError):
             # A renderer replaces its current frame atomically. Keep the last
             # valid image if file replacement or decoding overlaps this poll.
             return
+
+    def _update_fps(self):
+        """Once a second: displayed frames per second and mean draw time per frame."""
+        now = time.monotonic()
+        elapsed = now - self.fps_window_start
+        if elapsed < 1.0:
+            return
+        self.fps = self.fps_frames / elapsed
+        self.draw_ms = self.fps_draw_seconds * 1000 / self.fps_frames if self.fps_frames else 0.0
+        if self.fps_frames:
+            self.fps_peak = max(self.fps_peak, self.fps)
+            self.proof.update(fps_peak=round(self.fps_peak, 1), last_fps=round(self.fps, 1),
+                              last_draw_ms=round(self.draw_ms, 2), draw_path=self.draw_path)
+        self.fps_window_start, self.fps_frames, self.fps_draw_seconds = now, 0, 0.0
+        self._show_live_status()
+
+    def _show_live_status(self):
+        if self.frame_size is None or self.active_extension or self.stop_event.is_set() or self.worker_finished:
+            return
+        width, height = self.frame_size
+        rate = f"{self.fps:.0f} fps" if self.fps >= 0.5 else "static screen"
+        self.status.set(f"Live · {width} × {height} · {rate} · draw {self.draw_ms:.1f} ms ({self.draw_path})"
+                        f" · peak {self.fps_peak:.0f} fps · Stop or close the window to stop.")
 
     def _fast_frame(self, payload, offset, width, height):
         """Pillow blits raw RGB about 3x faster than Tk's PPM decoder; None means use Tk."""
@@ -805,6 +838,7 @@ class LiveViewer:
         self._poll_messages()
         self._load_extension_frame()
         self._load_actual_frame()
+        self._update_fps()
         if self.worker_finished and not self.worker.is_alive():
             instance = getattr(self, '_instance_socket', None)
             if instance is not None:
