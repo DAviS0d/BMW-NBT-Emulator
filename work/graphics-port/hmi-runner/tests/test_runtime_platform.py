@@ -1,0 +1,37 @@
+from pathlib import Path
+import os
+import sys
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "qemu"))
+import runtime_platform as host
+
+
+class PlatformTests(unittest.TestCase):
+    def test_auto_fallback_explains_hardware_failure(self):
+        with patch.object(host, "probe_accelerator", side_effect=[(False, "permission denied"), (True, "ready")]):
+            selected, reason = host.select_accelerator()
+        self.assertEqual(selected, "tcg")
+        self.assertIn("permission denied", reason)
+
+    def test_explicit_acceleration_never_falls_back(self):
+        with patch.object(host, "probe_accelerator", return_value=(False, "not available")) as probe:
+            with self.assertRaisesRegex(RuntimeError, "not available"):
+                host.select_accelerator("kvm")
+        probe.assert_called_once_with("kvm")
+
+    def test_owned_process_identity_rejects_reuse(self):
+        identity = host.process_identity(os.getpid())
+        self.assertTrue(host.process_alive(os.getpid(), identity))
+        self.assertFalse(host.process_alive(os.getpid(), identity + 1))
+        self.assertFalse(host.process_alive(-1))
+
+    def test_linux_executable_paths_do_not_select_windows(self):
+        with patch.object(host, "WINDOWS", False), patch.dict(os.environ, {}, clear=True):
+            self.assertNotEqual(host.gui_python().suffix, ".exe")
+            self.assertNotEqual(host.renderer_path().suffix, ".exe")
+
+
+if __name__ == "__main__":
+    unittest.main()
