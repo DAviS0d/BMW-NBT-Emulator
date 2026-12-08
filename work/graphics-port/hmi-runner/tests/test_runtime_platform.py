@@ -29,9 +29,13 @@ class PlatformTests(unittest.TestCase):
         self.assertFalse(host.process_alive(-1))
 
     def test_linux_executable_paths_do_not_select_windows(self):
-        with patch.object(host, "WINDOWS", False), patch.dict(os.environ, {}, clear=True):
-            self.assertNotEqual(host.gui_python().suffix, ".exe")
-            self.assertNotEqual(host.renderer_path().suffix, ".exe")
+        with tempfile.TemporaryDirectory() as directory:
+            python = Path(directory) / "python3"
+            python.with_name("pythonw.exe").touch()
+            with patch.object(host, "WINDOWS", False), patch.object(
+                    host.sys, "executable", str(python)), patch.dict(os.environ, {}, clear=True):
+                self.assertEqual(host.gui_python(), python)
+                self.assertEqual(host.renderer_path().name, "nbt-glhost-v2")
 
     def test_boot_fallback_only_for_automatic_failed_startup(self):
         failed = {"infrastructure_fault": True}

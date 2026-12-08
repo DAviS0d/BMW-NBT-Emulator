@@ -58,6 +58,22 @@ void glh_idle_close(glh_idle *w);
 #define DMA_OFF_TX_RING  4096u
 #define DMA_OFF_RX_RING  69632u
 
+#ifndef _WIN32
+_Static_assert(__atomic_always_lock_free(sizeof(uint32_t), 0),
+               "Shared DMA control words require lock-free 32-bit atomics");
+
+/* Preserve the guest's aligned 32-bit wire layout without process-local locks. */
+static inline uint32_t glh_dma_load_word(const uint8_t *region, uint32_t off)
+{
+    return __atomic_load_n((const uint32_t *)(region + off), __ATOMIC_ACQUIRE);
+}
+
+static inline void glh_dma_store_word(uint8_t *region, uint32_t off, uint32_t value)
+{
+    __atomic_store_n((uint32_t *)(region + off), value, __ATOMIC_RELEASE);
+}
+#endif
+
 typedef struct glh_dma {
 #ifdef _WIN32
     HANDLE process;

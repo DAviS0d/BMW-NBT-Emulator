@@ -50,9 +50,18 @@ int glh_dma_mem_read(glh_dma *d, uint32_t off, void *dst, uint32_t n)
         return -GLH_EIO;
     }
 #else
-    glh_barrier();
-    memcpy(dst, d->remote + off, n);
-    glh_barrier();
+    uint8_t *out = dst;
+    while (n && off < DMA_OFF_TX_RING) {
+        uint32_t word = glh_dma_load_word(d->remote, off & ~3u);
+        uint32_t start = off & 3u;
+        uint32_t count = 4u - start;
+        if (count > n) count = n;
+        memcpy(out, (const uint8_t *)&word + start, count);
+        out += count;
+        off += count;
+        n -= count;
+    }
+    if (n) memcpy(out, d->remote + off, n);
 #endif
     return 0;
 }
@@ -80,8 +89,11 @@ int glh_dma_mem_write(glh_dma *d, uint32_t off, const void *src, uint32_t n)
         return -GLH_EIO;
     }
 #else
-    memcpy(d->remote + off, src, n);
-    glh_barrier();
+    /* The write whitelist permits only aligned 32-bit words in the header. */
+    if (off < DMA_OFF_TX_RING)
+        glh_dma_store_word(d->remote, off, rd_u32(src));
+    else
+        memcpy(d->remote + off, src, n);
 #endif
     return 0;
 }

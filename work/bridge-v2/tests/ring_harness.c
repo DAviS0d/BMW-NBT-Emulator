@@ -20,13 +20,31 @@ static uint8_t pattern(uint64_t i, uint32_t seed) { return (uint8_t)((i * 131u) 
 
 static volatile uint32_t *W(uint32_t off) { return (volatile uint32_t *)(g_region + off); }
 
-static void g_publish(uint32_t off, uint32_t v) { *W(off) = v; MemoryBarrier(); *W(off + 4) = ~v; MemoryBarrier(); }
+static uint32_t g_load_word(uint32_t off)
+{
+#ifdef _WIN32
+    return *W(off);
+#else
+    return glh_dma_load_word(g_region, off);
+#endif
+}
+
+static void g_store_word(uint32_t off, uint32_t v)
+{
+#ifdef _WIN32
+    *W(off) = v;
+#else
+    glh_dma_store_word(g_region, off, v);
+#endif
+}
+
+static void g_publish(uint32_t off, uint32_t v) { g_store_word(off, v); MemoryBarrier(); g_store_word(off + 4, ~v); MemoryBarrier(); }
 
 static int g_read(uint32_t off, uint32_t *v)
 {
-    uint32_t a = *W(off); MemoryBarrier();
-    uint32_t c = *W(off + 4); MemoryBarrier();
-    uint32_t b = *W(off);
+    uint32_t a = g_load_word(off); MemoryBarrier();
+    uint32_t c = g_load_word(off + 4); MemoryBarrier();
+    uint32_t b = g_load_word(off);
     if (a != b || c != ~a) return 0;
     *v = a;
     return 1;
@@ -195,6 +213,16 @@ static int test_bounds(void)
     if (glh_dma_mem_write(&d, 135164, big, 8) != -GLH_EINVAL) { printf("FAIL: write past end\n"); ok = 0; }
     if (glh_dma_mem_read(&d, 135165, big, 4) != -GLH_EINVAL) { printf("FAIL: read past end\n"); ok = 0; }
     if (glh_dma_mem_read(&d, 0xFFFFFFFFu, big, 2) != -GLH_EINVAL) { printf("FAIL: read overflow\n"); ok = 0; }
+    static const uint32_t reads[][2] = { {63, 9}, {129, 7}, {DMA_OFF_TX_RING - 1, 16} };
+    uint8_t readback[17];
+    for (unsigned i = 0; i < sizeof reads / sizeof reads[0]; i++) {
+        uint32_t off = reads[i][0], n = reads[i][1];
+        if (glh_dma_mem_read(&d, off, readback + 1, n) ||
+            memcmp(readback + 1, g_region + off, n)) {
+            printf("FAIL: unaligned header/boundary read @%u size=%u\n", off, n);
+            ok = 0;
+        }
+    }
     /* refused writes left memory untouched */
     for (unsigned i = 0; i < sizeof refused4 / 4; i++) {
         if (refused4[i] + 4 > DMA_REGION_BYTES) continue;
