@@ -2,25 +2,21 @@
 
 **Freeware | Source-available (PolyForm Strict 1.0.0) | Work in Progress**
 
-An independent project bringing the original BMW NBT iDrive experience to Windows.
-
-## Preview 
-
-A preview of the BMW NBT Emulator interface.
-
-![Original main menu running in the emulator](docs/screenshots/meniu-principal.png)
-
-![M startup animation (EVA), chosen from the vehicle coding](docs/screenshots/pornire-m.png)
+An independent project bringing the original BMW NBT iDrive experience to Windows and Linux.
 
 ## About
 
-BMW NBT Emulator is a Windows-based project developed to bring the original BMW NBT infotainment experience to personal computers.
+BMW NBT Emulator runs the original BMW NBT infotainment experience on Windows and Linux personal computers.
 
 Unlike traditional interface recreations, this project aims to run the original BMW NBT software environment, preserving the authentic look, behavior, animations, and functionality of the iDrive system.
 
 Our goal is to create an immersive and interactive BMW infotainment experience for automotive enthusiasts, developers, and simulator builders.
 
-Technically, the original firmware (`HU_NBT 003_009_004`, Intel side: QNX 6.5 x86 with the `HmiMain3D` interface) runs unmodified in QEMU. Its GLES graphics are forwarded to a Windows renderer (ANGLE) through our own bridge.
+Technically, the original firmware (`HU_NBT 003_009_004`, Intel side: QNX 6.5 x86 with the `HmiMain3D` interface) runs in QEMU. Its GLES graphics are forwarded through our bridge to ANGLE on Windows or native EGL/GLES on Linux. Both hosts share the viewer, controller protocol and integrated features.
+
+This private development tree contains tooling sources. Supply authorized firmware,
+shader resources and platform binary dependencies separately; they are not included
+in its source history.
 
 
 ## What works
@@ -28,7 +24,7 @@ Technically, the original firmware (`HU_NBT 003_009_004`, Intel side: QNX 6.5 x8
 The optional integrated profile adds a desktop launcher, local web controls,
 cached boot preparation, simulated native Sport displays, and an OEM-inspired
 OpenStreetMap display opened from the original Navigation entry. Build it with
-`py -3.12 tools/build_native_profile.py`, then run `RUN_NBT.cmd`.
+`python tools/build_native_profile.py`, then run `python launcher.py`.
 See [integration setup and verified limits](docs/NATIVE_INTEGRATION.md).
 CarPlay/Android Auto entries are experimental; CarPlay connection work is postponed.
 
@@ -38,15 +34,17 @@ CarPlay/Android Auto entries are experimental; CarPlay connection work is postpo
 - The startup animation or splash (M logo, BMW, black screen), chosen from the vehicle coding.
 - Smooth menu animations, about 12 ms per active frame with Windows Hypervisor Platform acceleration.
 
-Not working yet: navigation (map engine), telephone, original audio, original Bluetooth, real CAN/MOST, and the Jacinto processor.
+Not working yet: BMW's original navigation/map engine, telephone, original audio,
+original Bluetooth, real CAN/MOST, and the Jacinto processor. The integrated
+host-rendered OSM map is separate from the original navigation engine.
 
 ## Project Goals
 
-- **Original BMW NBT Experience** — Bring the authentic BMW NBT iDrive interface to Windows.
+- **Original BMW NBT Experience** — Bring the authentic BMW NBT iDrive interface to Windows and Linux.
 - **iDrive Controller Support** — Navigate through the system using keyboard controls, virtual inputs, or compatible physical controllers.
 - **Vehicle Data Simulation** — Simulate vehicle information, including engine RPM, speed, ignition, gear selection, lighting, and vehicle status.
 - **Visual Fidelity** — Preserve the original graphics, animations, transitions, and overall iDrive appearance.
-- **Performance and Stability** — Optimize the experience for smooth and reliable operation on Windows.
+- **Performance and Stability** — Optimize the experience for smooth and reliable operation on Windows and Linux.
 
 ## Our Vision
 
@@ -58,27 +56,24 @@ Our long-term vision is to provide a flexible and realistic platform that combin
 
 ## Requirements
 
-### Windows development / Raspberry Pi runtime
+| | Windows | Linux / WSL2 |
+|---|---|---|
+| Host | Windows 10/11 x64 | x86_64 Linux desktop; WSL2 with WSLg |
+| CPU emulation | WHPX or TCG | KVM or TCG |
+| Graphics | ANGLE / Direct3D 11 | System EGL/GLES 2+; Mesa/WSLg |
+| Python | Python 3 with Tkinter | Python 3 with Tkinter and a virtual environment |
+| Dependencies | Expected QEMU/ANGLE binary directories | Native QEMU, C compiler, EGL/GLES development packages |
 
-The original NBT main menu and native keyboard navigation now also run on
-Raspberry Pi 4 ARM64, using QEMU TCG and the native Linux EGL/GLES renderer.
-The Pi port has its own desktop launcher; the Windows instructions below still
-apply to the existing Windows version. Cold boot on the tested Pi takes about
-100 seconds. See [Raspberry Pi setup and verified limits](docs/RASPBERRY_PI.md).
-Arduino connects by USB to the Pi. The DiyMore MCP2515 USB/SocketCAN adapter passed
-internal hardware loopback tests; the RXB1 workaround and remaining physical-bus
-limits are documented in the Pi guide. No external CAN device is connected yet.
-
-- Windows 10/11 x64 with **Windows Hypervisor Platform** enabled (Windows Features → "Windows Hypervisor Platform").
-- **Python 3** with Tkinter, through the `py` launcher (from python.org). Tested with Python 3.14.
-- **Pillow** (listed in `requirements.txt`): the launcher installs it automatically on first start if it is missing (manually: `py -3 -m pip install -r requirements.txt`). It draws each frame about 3× faster than Tk alone; without it the viewer still works through Tk. Developer tools and tests: `requirements-dev.txt`.
-- A graphics card with Direct3D 11.
-
-QEMU 11.1.0 and ANGLE are included (see `NOTICE.md`).
+Use Python 3.12 or newer and install `requirements.txt` in the active environment.
+Linux does not automatically install packages or change system Python.
+Guest adapter and coding builds additionally need native Zig 0.15.2.
+See [Linux and WSL2 setup](docs/LINUX.md), [native integration](docs/NATIVE_INTEGRATION.md)
+and [third-party notices](NOTICE.md).
 
 ## Firmware
 
-The emulator expects the firmware-derived files **at exactly these paths**. If any required file is missing, `RUN_NBT.cmd` does not start the VM and shows a window listing the missing files.
+The emulator expects the firmware-derived files **at exactly these paths**.
+Missing required files or Git LFS placeholders are reported before the VM starts.
 
 | File / folder | What it is | Required |
 |---|---|---|
@@ -92,13 +87,31 @@ Without the optional files, the emulator starts without the startup screen. The 
 
 ## How to run
 
-Double-click:
+After activating your Python environment, the common entry point is:
 
-```
-outputs\NBT_live_viewer\RUN_NBT.cmd
+```sh
+python launcher.py
 ```
 
-The first image appears after about 15 s. The keyboard becomes active after about 100 s (message "Tastatura conectata"). On the first start, the startup animation is decoded in the background (about 20 s); from the next start it plays animated.
+On Windows, `RUN_NBT.cmd` also opens the launcher. On Linux, use `./run_nbt.sh`;
+it prefers the repository's `.venv` when present. Build the Linux renderer first
+as described in [the Linux guide](docs/LINUX.md).
+
+Select **Start BMW emulator**. The accelerator selector defaults to `auto`.
+TCG can be substantially slower; startup and frame rate depend on the host.
+The keyboard becomes active when the viewer reports it is connected.
+The startup animation is decoded in the background on first use.
+
+Direct viewer and diagnostic commands work on both platforms:
+
+```sh
+python work/graphics-port/hmi-runner/viewer.py --original --accelerator auto
+python tools/check_runtime.py
+```
+
+Use `--native` for integrated sport displays and OSM maps. Linux phone transports,
+Docker and ARM64 are outside this port's scope. Original audio and phone features
+remain subject to the limitations above.
 
 ### Keys
 
@@ -118,7 +131,7 @@ The first image appears after about 15 s. The keyboard becomes active after abou
 Open an issue on GitHub ("Issues" → "New issue") with:
 
 1. what you did and what happened (with a screenshot, if possible);
-2. your Windows version, Python version and graphics card;
+2. your operating system, Python/QEMU versions, accelerator and graphics card;
 3. the file `work/graphics-port/hmi-runner/viewer-runs/<latest>/verification.json`;
 4. from `work/graphics-port/hmi-runner/runs/<latest run>/`: `serial_com1.log` and `relay/renderer-stderr.log`.
 
