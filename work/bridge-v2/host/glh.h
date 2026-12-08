@@ -4,11 +4,22 @@
 #ifndef GLH_H
 #define GLH_H
 
-#include <winsock2.h>
-#include <windows.h>
 #include <stdint.h>
 #include <stddef.h>
 #include <string.h>
+#ifdef _WIN32
+#include <winsock2.h>
+#include <windows.h>
+typedef LONG glh_flag;
+#define glh_barrier() MemoryBarrier()
+#define glh_spin() YieldProcessor()
+#else
+#include <stdatomic.h>
+#include <time.h>
+typedef _Atomic int32_t glh_flag;
+#define glh_barrier() atomic_thread_fence(memory_order_seq_cst)
+static inline void glh_spin(void) { __asm__ volatile("pause" ::: "memory"); }
+#endif
 
 /* error codes used by the transport layer (independent of the CRT errno table) */
 enum {
@@ -22,9 +33,13 @@ void glh_log_init(void);
 
 /* idle.c - wait policy of section 5.12 */
 typedef struct glh_idle {
+#ifdef _WIN32
     LARGE_INTEGER last_activity;
     HANDLE timer;
     int timer_tried;
+#else
+    struct timespec last_activity;
+#endif
 } glh_idle;
 void glh_idle_init(glh_idle *w);
 void glh_idle_touch(glh_idle *w);
@@ -44,7 +59,12 @@ void glh_idle_close(glh_idle *w);
 #define DMA_OFF_RX_RING  69632u
 
 typedef struct glh_dma {
+#ifdef _WIN32
     HANDLE process;
+#else
+    void *mapping;
+    size_t mapping_length;
+#endif
     uint8_t *remote;            /* region base address inside the target process */
     int own_handle;
     uint32_t pid;
@@ -54,15 +74,15 @@ typedef struct glh_dma {
     uint8_t *cache;             /* bulk-read copy of consumed TX bytes */
     uint32_t cache_pos, cache_len;
     uint64_t bytes_read, bytes_written;
-    volatile LONG *cancel;
+    volatile glh_flag *cancel;
     int last_error;
     glh_idle idle;
 } glh_dma;
 
 int  glh_dma_mem_read(glh_dma *d, uint32_t off, void *dst, uint32_t n);         /* 0 or -GLH_E* */
 int  glh_dma_mem_write(glh_dma *d, uint32_t off, const void *src, uint32_t n);  /* 0 or -GLH_E* */
-int  glh_dma_open_local(glh_dma *d, uint8_t *region, volatile LONG *cancel);     /* test helper: own process */
-int  glh_dma_attach(glh_dma *d, const uint8_t payload[28], const char *config_path, volatile LONG *cancel);
+int  glh_dma_open_local(glh_dma *d, uint8_t *region, volatile glh_flag *cancel); /* test helper: own process */
+int  glh_dma_attach(glh_dma *d, const uint8_t payload[28], const char *config_path, volatile glh_flag *cancel);
 long long glh_dma_read(glh_dma *d, void *dst, size_t n);        /* >=0 delivered (0 = EOF), -1 error */
 long long glh_dma_write(glh_dma *d, const void *src, size_t n); /* written, -1 error */
 void glh_dma_signal_stop(glh_dma *d);
@@ -75,7 +95,7 @@ int  glh_channel_read_exact(glh_channel *c, void *dst, size_t n); /* 1 ok, 0 EOF
 int  glh_channel_write(glh_channel *c, const void *src, size_t n);/* 0 ok, -1 failure */
 int  glh_channel_write_base(glh_channel *c, const void *src, size_t n); /* socket/stdout, never DMA */
 int  glh_channel_is_socket(glh_channel *c);
-volatile LONG *glh_channel_cancel_flag(glh_channel *c);
+volatile glh_flag *glh_channel_cancel_flag(glh_channel *c);
 void glh_channel_use_dma(glh_channel *c, glh_dma *d);
 glh_dma *glh_channel_dma(glh_channel *c);
 void glh_channel_shutdown(glh_channel *c);              /* section 5.2 step 7 */

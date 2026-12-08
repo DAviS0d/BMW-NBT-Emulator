@@ -2,6 +2,7 @@
  * Bridge v2 self-test: DMA ring contract (section 6.2) with an in-process guest simulator, plus validator/FNV checks.
  */
 #include "glh.h"
+#include "ring_platform.h"
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -281,7 +282,11 @@ static int test_fnv(void)
 int main(void)
 {
     glh_log_init();
+#ifdef _WIN32
     g_mem = (uint8_t *)VirtualAlloc(NULL, GUARD * 2 + DMA_REGION_BYTES, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+#else
+    g_mem = malloc(GUARD * 2 + DMA_REGION_BYTES);
+#endif
     if (!g_mem) return 2;
     memset(g_mem, 0xA5, GUARD * 2 + DMA_REGION_BYTES);
     g_region = g_mem + GUARD;
@@ -296,8 +301,12 @@ int main(void)
         if (g_mem[i] != 0xA5 || g_mem[GUARD + DMA_REGION_BYTES + i] != 0xA5) { guards = 0; break; }
     int validator = test_validator();
     int fnv = test_fnv();
+#ifdef _WIN32
     HMODULE nt = GetModuleHandleW(L"ntdll.dll");
     int native = nt && GetProcAddress(nt, "NtWriteVirtualMemory") != NULL;
+#else
+    int native = 0;
+#endif
 
     CHECK(wrap32, "cursor 2^32 wrap not exercised");
     CHECK(ringwrap, "ring wrap not exercised");
