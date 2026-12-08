@@ -32,6 +32,14 @@ class PlatformTests(unittest.TestCase):
             self.assertNotEqual(host.gui_python().suffix, ".exe")
             self.assertNotEqual(host.renderer_path().suffix, ".exe")
 
+    def test_boot_fallback_only_for_automatic_failed_startup(self):
+        failed = {"infrastructure_fault": True}
+        self.assertTrue(host.retry_with_tcg("auto", "kvm", failed))
+        self.assertFalse(host.retry_with_tcg("kvm", "kvm", failed))
+        self.assertFalse(host.retry_with_tcg("auto", "tcg", failed))
+        self.assertFalse(host.retry_with_tcg("auto", "kvm", failed, stopping=True))
+        self.assertFalse(host.retry_with_tcg("auto", "kvm", {**failed, "startup_ready": True}))
+
 
 if __name__ == "__main__":
     unittest.main()

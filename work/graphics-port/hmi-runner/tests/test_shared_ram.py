@@ -3,6 +3,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+import struct
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "qemu"))
 from runtime_platform import process_identity
@@ -55,6 +56,24 @@ class SharedRamTests(unittest.TestCase):
         with self.assertRaisesRegex(OSError, "replaced"):
             self.ram.close()
         self.ram.path.unlink()
+
+    def test_linux_mailbox_changes_only_telemetry_fields(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "native-controls"))
+        from native_mailbox import NativeMailbox
+        physical = 0x10000
+        header = [0x5854424e, 1, 0, 0, 0, 1, 14, 2, 1]
+        payload = struct.pack("<9I", *header)
+        os.pwrite(self.ram.fd, payload, physical)
+        (self.folder / "serial_com1.log").write_text(
+            "NBT_NATIVE_MAILBOX physical=0x10000 bytes=4096 version=1\n")
+        mailbox = NativeMailbox(self.folder)
+        self.addCleanup(mailbox.close)
+        self.assertEqual(mailbox.exchange(50, 75), (14, 2))
+        actual = struct.unpack("<9I", os.pread(self.ram.fd, 36, physical))
+        self.assertEqual(actual, (header[0], 1, 1, 50, 75, *header[5:]))
+        self.assertEqual(mailbox.exchange(20, 30), (None, None))
+        with self.assertRaises(ValueError):
+            mailbox._write(20, b"1234")
 
 
 if __name__ == "__main__":

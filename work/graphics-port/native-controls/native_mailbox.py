@@ -3,6 +3,10 @@ import ctypes
 from pathlib import Path
 import re
 import struct
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'qemu'))
+from runtime_platform import WINDOWS
 
 
 class NativeMailbox:
@@ -13,6 +17,9 @@ class NativeMailbox:
         self.sequence=0
         self.event_sequence=0
         self.applied_sequence=0
+        self.region = None
+        if not WINDOWS:
+            return
         self.kernel=ctypes.WinDLL('kernel32',use_last_error=True)
         self.kernel.OpenProcess.argtypes=[ctypes.c_uint32,ctypes.c_int,ctypes.c_uint32]
         self.kernel.OpenProcess.restype=ctypes.c_void_p
@@ -22,11 +29,15 @@ class NativeMailbox:
         self.kernel.WriteProcessMemory.argtypes=self.kernel.ReadProcessMemory.argtypes
 
     def _read(self):
-        buffer=ctypes.create_string_buffer(36)
-        actual=ctypes.c_size_t()
-        if not self.kernel.ReadProcessMemory(self.handle,self.address,buffer,36,ctypes.byref(actual)) or actual.value!=36:
-            raise OSError(ctypes.get_last_error(),'Cannot read the native mailbox')
-        values=struct.unpack('<9I',buffer.raw)
+        if self.region is not None:
+            payload = self.region.read(0, 36)
+        else:
+            buffer=ctypes.create_string_buffer(36)
+            actual=ctypes.c_size_t()
+            if not self.kernel.ReadProcessMemory(self.handle,self.address,buffer,36,ctypes.byref(actual)) or actual.value!=36:
+                raise OSError(ctypes.get_last_error(),'Cannot read the native mailbox')
+            payload = buffer.raw
+        values=struct.unpack('<9I',payload)
         if values[:2]!=(0x5854424e,1):
             raise OSError('Native mailbox identity mismatch')
         return values
@@ -40,6 +51,18 @@ class NativeMailbox:
         except OSError:
             return False
         match=re.search(r'NBT_NATIVE_MAILBOX physical=0x([0-9a-fA-F]+) bytes=4096 version=1',log)
+        if not WINDOWS:
+            if not match:
+                return False
+            from shared_ram import GuestRegion
+            self.region = GuestRegion(self.folder, int(match[1], 16), 4096)
+            self.handle = True
+            try:
+                self._read()
+            except OSError:
+                self.close()
+                raise
+            return True
         if not match or len(fields)!=4:
             return False
         pid=int(fields[0]); base,size,created=(int(value,16) for value in fields[1:])
@@ -65,6 +88,9 @@ class NativeMailbox:
     def _write(self, offset, payload):
         if (offset,len(payload)) not in {(8,4),(12,8)}:
             raise ValueError('Write exceeds native telemetry fields')
+        if self.region is not None:
+            self.region.write(offset, payload)
+            return
         buffer=ctypes.create_string_buffer(payload)
         actual=ctypes.c_size_t()
         if not self.kernel.WriteProcessMemory(self.handle,self.address+offset,buffer,len(payload),ctypes.byref(actual)) or actual.value!=len(payload):
@@ -90,6 +116,9 @@ class NativeMailbox:
         return selected,applied
 
     def close(self):
-        if self.handle:
+        if self.region is not None:
+            self.region.close()
+            self.region = None
+        elif self.handle:
             self.kernel.CloseHandle(self.handle)
         self.handle=self.address=None

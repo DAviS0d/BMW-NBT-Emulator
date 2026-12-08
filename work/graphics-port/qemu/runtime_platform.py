@@ -6,7 +6,6 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
-import time
 
 WINDOWS = sys.platform == "win32"
 ROOT = Path(__file__).resolve().parents[3]
@@ -47,12 +46,16 @@ def process_identity(pid):
     kernel.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
     kernel.OpenProcess.restype = ctypes.c_void_p
     kernel.GetProcessTimes.argtypes = [ctypes.c_void_p] * 5
+    kernel.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
     kernel.CloseHandle.argtypes = [ctypes.c_void_p]
     handle = kernel.OpenProcess(0x1000, False, pid)
     if not handle:
         raise ProcessLookupError("Cannot open process")
     try:
         times = [ctypes.c_uint64() for _ in range(4)]
+        exit_code = ctypes.c_uint32()
+        if not kernel.GetExitCodeProcess(handle, ctypes.byref(exit_code)) or exit_code.value != 259:
+            raise ProcessLookupError("Process has exited")
         if not kernel.GetProcessTimes(handle, *[ctypes.byref(v) for v in times]):
             raise OSError("Cannot query process lifetime")
         return times[0].value
@@ -73,7 +76,7 @@ def probe_accelerator(accelerator, qemu=None):
     if accelerator not in allowed:
         return False, f"{accelerator} is not available on {sys.platform}"
     command = [str(qemu or qemu_path()), "-machine", "pc", "-accel",
-               "kvm,kernel-irqchip=off" if accelerator == "kvm" else accelerator,
+               "kvm,kernel-irqchip=on" if accelerator == "kvm" else accelerator,
                "-cpu", "qemu32", "-m", "64M", "-smp", "1",
                "-display", "none", "-nodefaults", "-S", "-monitor", "none", "-serial", "none"]
     try:
@@ -110,6 +113,14 @@ def select_accelerator(requested="auto"):
     if not ok:
         raise RuntimeError(f"Cannot initialize {hardware}: {detail}; TCG: {software_detail}")
     return "tcg", f"{hardware} unavailable: {detail}; using TCG"
+
+
+def retry_with_tcg(requested, selected, result, stopping=False):
+    return (requested == "auto" and selected != "tcg" and not stopping
+            and not result.get("startup_ready") and (
+                result.get("infrastructure_fault") or
+                result.get("hmi", {}).get("crash_signal") or
+                result.get("hmi", {}).get("exit_code") is not None))
 
 
 def gui_python(python=None):

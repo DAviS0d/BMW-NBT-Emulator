@@ -20,6 +20,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 import tkinter as tk
 from tkinter import ttk
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "qemu"))
+import runtime_platform as host
 try:
     from PIL import Image, ImageTk
 except ImportError:
@@ -34,7 +36,7 @@ WORKSPACE = HERE.parents[2]
 # ready at ~14 s instead of ~98 s (work/bridge-v2/build_ifs_prio.py).
 DEFAULT_IFS = WORKSPACE / "work/bridge-v2/ifs/walthread_keyboard_dma_v2_prio.ifs"
 NATIVE_IFS = WORKSPACE / "work/bridge-v2/ifs/walthread_keyboard_dma_v2_native.ifs"
-DEFAULT_RENDERER = WORKSPACE / "work/bridge-v2/host/nbt-glhost-v2.exe"
+DEFAULT_RENDERER = host.renderer_path()
 # --legacy / --fast: the previous default DMA image (qemu-mhi2-derived bridge).
 LEGACY_IFS = WORKSPACE / "work/graphics-port/guest/walthread_keyboard_dma_navigation_hmi_probe_app12_trace_quiet.ifs"
 PREVIOUS_IFS = WORKSPACE / "work/graphics-port/guest/walthread_keyboard_batched_spin_navigation_hmi_probe_app12_trace_quiet.ifs"
@@ -50,8 +52,7 @@ DEFAULT_PROFILE_FILES = (
     WORKSPACE / "outputs/NBT_emulation_research/btld_00001275/Intel/fs/sda2/appimage.ifs",  # firmware
     WORKSPACE / "work/graphics-port/host/shader-cache",                     # firmware-derived shaders
     DEFAULT_RENDERER,
-    WORKSPACE / "work/graphics-port/host/angle/angle-x64/bin/libGLESv2.dll",
-    WORKSPACE / "work/emulation-tools/qemu-portable/qemu-system-x86_64.exe",
+    *([host.ANGLE / "libEGL.dll", host.ANGLE / "libGLESv2.dll"] if host.WINDOWS else []),
 )
 STARTUP_SCREEN = WORKSPACE / "work/startup-analysis"
 # tools/apply_coding.py: delivers the user's CAFD (coding/*.ncd) to the firmware.
@@ -66,7 +67,8 @@ def utc_now():
 
 
 class LiveViewer:
-    def __init__(self, root, smoke_seconds=None, software=False, previous=False, fast=False, legacy=False, native=False):
+    def __init__(self, root, smoke_seconds=None, software=False, previous=False, fast=False, legacy=False, native=False,
+                 accelerator="auto"):
         self.root = root
         self.smoke_seconds = smoke_seconds
         self.software = software
@@ -78,7 +80,9 @@ class LiveViewer:
         self.extension_loading = False
         self.extension_last_poll = 0
         import run_hmi
-        self.accelerator = 'tcg' if software or not run_hmi.hypervisor_available() else 'whpx'
+        self.accelerator, self.accelerator_reason = host.select_accelerator("tcg" if software else accelerator)
+        print(self.accelerator_reason, flush=True)
+        self.accelerator_requested = accelerator
         self.dma_transport = not software and not previous
         self.poll_ms = 16 if self.dma_transport else 33
         if native:
@@ -119,6 +123,7 @@ class LiveViewer:
             "test": "ACTUAL_ORIGINAL_NBT_LIVE_VIEWER",
             "started_utc": utc_now(), "source_ifs": str(self.source_ifs),
             "accelerator": self.accelerator,
+            "accelerator_reason": self.accelerator_reason,
             "frame_publication": "legacy_pixel_writes" if software else "cached_rgb_block",
             "renderer_transport": "bounded_guest_dma" if self.dma_transport else "legacy",
             "renderer": str(self.renderer_path) if self.renderer_path else "default",
@@ -213,6 +218,7 @@ class LiveViewer:
     def _run_vm(self):
         result = None
         error_message = None
+        attempt_stop = None
         try:
             if self.stop_event.is_set():
                 result = {"stop_reason": "cancelled_before_launch"}
@@ -224,7 +230,8 @@ class LiveViewer:
                 self.messages.put(("ready", info))
                 if not self.stop_event.is_set():
                     self.controller = NativeInputSession(
-                        info, self.stop_event,
+                        info, attempt_stop,
+                        shutdown_event=self.stop_event,
                         on_event=lambda event: self.messages.put(("controller", event)),
                         rotary_version=1,
                         native_extension=self.native_extensions,
@@ -235,24 +242,44 @@ class LiveViewer:
             if self.stop_event.is_set():
                 result = {"stop_reason": "cancelled_before_launch"}
                 return
-            result = run_hmi.run(
-                source_ifs, seconds=3600, transport="virtio", input_port=0,
-                virtio_port=1, input_virtio=True, keyboard_hal=True,
-                synchronize_clock=False, instruction_counting=False,
-                stop_event=self.stop_event,
-                on_ready=ready, idle_sleep=True,
-                capture_protocol=False, retain_boot_image=False,
-                accelerator=self.accelerator,
-                direct_renderer=not self.software,
-                block_publication=not self.software,
-                dma_transport=self.dma_transport,
-                renderer_path=self.renderer_path)
+            for attempt in range(2):
+                attempt_stop = threading.Event()
+                try:
+                    result = run_hmi.run(
+                        source_ifs, seconds=3600, transport="virtio", input_port=0,
+                        virtio_port=1, input_virtio=True, keyboard_hal=True,
+                        synchronize_clock=False, instruction_counting=False,
+                        stop_event=self.stop_event,
+                        on_ready=ready, idle_sleep=True,
+                        capture_protocol=False, retain_boot_image=False,
+                        accelerator=self.accelerator,
+                        direct_renderer=not self.software,
+                        block_publication=not self.software,
+                        dma_transport=self.dma_transport,
+                        renderer_path=self.renderer_path,
+                        startup_timeout=120 if self.accelerator != "tcg" else None)
+                finally:
+                    attempt_stop.set()
+                    if self.controller is not None:
+                        self.controller.join(timeout=5)
+                if attempt == 0 and host.retry_with_tcg(
+                        self.accelerator_requested, self.accelerator, result, self.stop_event.is_set()):
+                    if self.controller is not None and self.controller.thread.is_alive():
+                        raise RuntimeError("Cannot retry while the previous input session is still running")
+                    reason = (result.get('collector_error') or result['stop_reason'])
+                    self.messages.put(("accelerator_fallback", f"{self.accelerator} startup failed: {reason}; retrying with TCG"))
+                    self.accelerator = "tcg"
+                    self.controller = None
+                    continue
+                break
         except BaseException as error:
             detail = traceback.format_exc()
             (self.proof_directory / "worker-error.txt").write_text(detail, encoding="utf-8")
             error_message = {"error": repr(error), "traceback": detail}
         finally:
             self.stop_event.set()
+            if attempt_stop is not None:
+                attempt_stop.set()
             try:
                 if self.controller is not None:
                     self.controller.join(timeout=5)
@@ -481,6 +508,17 @@ class LiveViewer:
                 self._handle_controller_event(data)
             elif kind == "coding":
                 self._show_coding(data)
+            elif kind == "accelerator_fallback":
+                self.status.set(data)
+                self.controller_note.set(data)
+                self.controller_configured = False
+                self._set_controls_enabled(False)
+                self.first_frame_time = None
+                self.last_frame_stamp = None
+                self.proof['accelerator'] = 'tcg'
+                self.proof['accelerator_reason'] = data
+                self._event('accelerator_fallback', reason=data)
+                print(data, flush=True)
             elif kind == "coding_error":
                 self.proof["coding_error"] = data
                 self._event("coding_error", error=data)
@@ -496,6 +534,8 @@ class LiveViewer:
                 hmi = data.get("hmi", {})
                 if hmi.get("crash_signal"):
                     self.status.set(f"HMI stopped: {hmi['crash_signal']} at {hmi.get('crash_ip')}. Logs have been saved.")
+                elif data.get("infrastructure_fault"):
+                    self.status.set("Emulator failed: " + str(data.get("collector_error") or data.get("stop_reason")))
                 elif not self.close_requested:
                     self.status.set("Emulator stopped. The last frame remains displayed.")
                 self._write_verification()
@@ -529,6 +569,10 @@ class LiveViewer:
 
     def _activate_extension(self, kind):
         if kind not in ('android_auto', 'carplay', 'navigation', 'bluetooth'):
+            return
+        if not host.WINDOWS and kind != 'navigation':
+            self.status.set(kind.replace('_', ' ').title() + ' is not supported on Linux.')
+            self._event('unsupported_extension', source=kind)
             return
         self._close_extension()
         self.active_extension = kind
@@ -837,6 +881,8 @@ def main():
                         help='Previous default DMA profile (qemu-mhi2-derived bridge, nbt-glhost-dma.exe)')
     parser.add_argument('--native', action='store_true', help='Use the experimental native menu and sport-gauge profile')
     parser.add_argument('--original', action='store_true', help='Use the original profile without integrated features')
+    parser.add_argument('--accelerator', choices=('auto', 'tcg', 'kvm', 'whpx'), default='auto',
+                        help='CPU acceleration, independent of the selected firmware profile')
     args = parser.parse_args()
     if not any((args.original,args.software,args.previous,args.fast,args.legacy,args.native)):
         args.native = NATIVE_IFS.exists()
@@ -857,8 +903,11 @@ def main():
         parser.error("--smoke-test requires a duration above 0 and at most 300 seconds")
     if sum(map(bool, (args.original,args.software, args.previous, args.fast, args.legacy, args.native))) > 1:
         parser.error("choose at most one of --software, --previous, --fast, --legacy")
+    if not host.WINDOWS and any((args.software, args.previous, args.fast, args.legacy)):
+        parser.error('Legacy profiles are Windows-only. Use --accelerator tcg with the current profile.')
+    host.qemu_path()
     if not any((args.software, args.previous, args.fast, args.legacy)):
-        missing = [p for p in DEFAULT_PROFILE_FILES if not (p.is_dir() and any(p.iterdir()) if p.suffix == ""
+        missing = [p for p in DEFAULT_PROFILE_FILES if not (p.is_dir() and any(p.iterdir()) if p.name == "shader-cache"
                                                              else p.is_file())]
         if missing:
             # RUN_NBT.cmd starts the viewer without a console: report in a window too.
@@ -876,7 +925,8 @@ def main():
                 pass
             raise SystemExit(2)
     root = tk.Tk()
-    app = LiveViewer(root, args.smoke_test, args.software, args.previous, args.fast, args.legacy, args.native)
+    app = LiveViewer(root, args.smoke_test, args.software, args.previous, args.fast, args.legacy, args.native,
+                     args.accelerator)
     app._instance_socket = instance
     try:
         root.mainloop()
