@@ -1,0 +1,10 @@
+# © 2026 davisod & JEtsKi
+# Firmware și date derivate din firmware: nu se publică (vezi README, „Firmware”).
+
+# Rulări și jurnale
+**/runs/
+**/viewer-runs/
+*.ppm
+*.log
+__pycache__/
+*.pyc
