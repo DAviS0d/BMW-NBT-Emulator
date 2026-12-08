@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parent
 RUNNER = ROOT / 'work/graphics-port/hmi-runner'
 sys.path.insert(0, str(RUNNER))
 import webui
+host = webui.host
 
 REQUIREMENTS = ROOT / 'requirements.txt'
 # Runs in the viewer's interpreter, which can differ from the launcher's own.
@@ -41,13 +42,17 @@ def runtime_requirements():
 
 def install_missing_requirements(python, report):
     """Installs missing runtime packages into the viewer's interpreter. Returns True when nothing is missing."""
-    hidden = subprocess.CREATE_NO_WINDOW
+    hidden = host.NO_WINDOW
     pairs = runtime_requirements()
     check = subprocess.run([str(python), '-c', MISSING_SCRIPT, json.dumps(pairs)],
                            capture_output=True, text=True, timeout=60, creationflags=hidden)
     state = json.loads(check.stdout)
     if not state['missing']:
         return True
+    if not host.WINDOWS:
+        report('Missing Python packages: ' + ', '.join(state['missing']) +
+               '. In your virtual environment run: python -m pip install -r requirements.txt')
+        return False
     report('Installing missing Python packages: ' + ', '.join(state['missing']) + ' …')
     command = [str(python), '-m', 'pip', 'install', '--disable-pip-version-check', '--quiet']
     if not state['venv']:
@@ -64,7 +69,7 @@ def install_missing_requirements(python, report):
 
 
 class Launcher:
-    def __init__(self, root):
+    def __init__(self, root, accelerator='auto'):
         self.root = root
         self.events = queue.Queue()
         self.python = webui.viewer_python()
@@ -92,10 +97,14 @@ class Launcher:
         tk.Label(card, textvariable=self.state, bg='#142131', fg='#eef4ff', font=('Segoe UI', 17)).pack(anchor='w')
         tk.Label(card, textvariable=self.detail, bg='#142131', fg='#9eb2c9', font=('Segoe UI', 10)).pack(anchor='w', pady=(5, 0))
         self.native_profile = tk.BooleanVar(value=(ROOT / 'work/bridge-v2/ifs/walthread_keyboard_dma_v2_native.ifs').exists())
-        tk.Checkbutton(card, text='Enable integrated phone, sport and navigation features',
+        tk.Checkbutton(card, text=('Enable integrated phone, sport and navigation features' if host.WINDOWS
+                                 else 'Enable integrated sport and navigation features'),
                        variable=self.native_profile, bg='#142131', fg='#eef4ff',
                        selectcolor='#142131', activebackground='#142131',
                        activeforeground='#eef4ff').pack(anchor='w', pady=(9, 0))
+        self.accelerator = tk.StringVar(value=accelerator)
+        ttk.Combobox(card, textvariable=self.accelerator, state='readonly', width=18,
+                     values=('auto', 'tcg', 'whpx' if host.WINDOWS else 'kvm')).pack(anchor='w', pady=(9, 0))
         buttons = tk.Frame(root, bg='#0b1017')
         buttons.pack(fill='x', padx=28)
         buttons.columnconfigure(0, weight=1)
@@ -105,12 +114,14 @@ class Launcher:
         self.button(buttons, 'Open web interface', self.open_web, 1, 0)
         self.diagnostic_button = self.button(buttons, 'Check hypervisor', self.diagnostic, 1, 1)
         self.sim_button = self.button(buttons, 'Run vehicle simulator', self.simulate, 2, 0)
-        self.button(buttons, 'Open logs folder', lambda: os.startfile(str(RUNNER / 'viewer-runs')), 2, 1)
+        self.button(buttons, 'Open logs folder', self.open_logs, 2, 1)
         self.label('ACTIVITY', 9, '#8096ae').pack(anchor='w', padx=30, pady=(15, 7))
         self.output = ScrolledText(root, height=9, bg='#080d13', fg='#bbcddd', relief='flat',
                                    font=('Consolas', 9), padx=12, pady=12, state='disabled')
         self.output.pack(fill='both', expand=True, padx=28)
-        self.label('Phone connections require compatible hardware. Maps use OpenStreetMap and a simulated GPS position.',
+        self.label(('Phone connections require compatible hardware. ' if host.WINDOWS else
+                    'Phone integration is not supported on Linux. ') +
+                   'Maps use OpenStreetMap and a simulated GPS position.',
                    9, '#8ea2b8').pack(anchor='w', padx=28, pady=(12, 3))
         self.label('Closing the launcher leaves the emulator running.', 9, '#687f96').pack(anchor='w', padx=28, pady=(0, 18))
         self.append('Ready. Software CPU startup usually takes about 25 seconds.')
@@ -143,9 +154,17 @@ class Launcher:
 
     def background(self, script, arguments=()):
         with (self.logs / (script.stem + '-startup.log')).open('a', encoding='utf-8') as output:
-            return subprocess.Popen([str(self.python.with_name('pythonw.exe')), str(script),*arguments],
+            return subprocess.Popen([str(host.gui_python(self.python)), str(script),*arguments],
                                     cwd=ROOT, stdout=output, stderr=output,
-                                    creationflags=subprocess.CREATE_NO_WINDOW)
+                                    creationflags=host.NO_WINDOW)
+
+    def open_logs(self):
+        folder = RUNNER / 'viewer-runs'
+        folder.mkdir(exist_ok=True)
+        try:
+            host.open_folder(folder)
+        except OSError as error:
+            self.append('Cannot open logs folder: ' + str(error))
 
     def start_emulator(self):
         try:
@@ -153,6 +172,7 @@ class Launcher:
                 self.append('Emulator already running. Open the web interface to control it.')
                 return
             arguments=['--native'] if getattr(self,'native_profile',None) and self.native_profile.get() else ['--original']
+            arguments += ['--accelerator', self.accelerator.get()]
             self.viewer_process = self.background(RUNNER / 'viewer.py',arguments)
             self.starting = time.monotonic()
             self.start_button.configure(state='disabled')
@@ -194,7 +214,7 @@ class Launcher:
                 process = subprocess.Popen([str(self.python), '-u', *map(str, arguments)], cwd=ROOT,
                                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                            stderr=subprocess.STDOUT, text=True, encoding='utf-8', errors='replace',
-                                           creationflags=subprocess.CREATE_NO_WINDOW)
+                                           creationflags=host.NO_WINDOW)
                 self.events.put(('started', (kind, process)))
                 for line in process.stdout:
                     if kind == 'simulator':
@@ -216,8 +236,8 @@ class Launcher:
 
     def diagnostic(self):
         self.diagnostic_button.configure(state='disabled')
-        self.append('Checking Windows hypervisor and testing WHPX…')
-        self.stream([ROOT / 'tools/check_hypervisor.py'], 'diagnostic')
+        self.append('Checking native QEMU acceleration…')
+        self.stream([ROOT / 'tools/check_runtime.py'], 'diagnostic')
 
     def simulate(self):
         if self.simulator and self.simulator.poll() is None:
@@ -258,7 +278,8 @@ class Launcher:
             if state['running']:
                 self.starting = 0
                 self.state.set('Emulator running' if state['frame'] else 'Booting BMW firmware…')
-                mode = 'TCG software CPU' if state['accelerator'] == 'tcg' else 'WHPX hardware acceleration'
+                mode = {'tcg': 'TCG software CPU', 'kvm': 'KVM hardware acceleration',
+                        'whpx': 'WHPX hardware acceleration'}.get(state['accelerator'], 'Initializing')
                 self.detail.set(mode + '  ·  ' + ('Controls connected' if state['ready'] else 'Controls initializing'))
             else:
                 self.state.set('Starting emulator…' if pending else 'Emulator stopped')
@@ -276,8 +297,9 @@ class Launcher:
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--check', action='store_true')
+    parser.add_argument('--accelerator', choices=('auto', 'tcg', 'kvm', 'whpx'), default='auto')
     args = parser.parse_args()
-    for path in (RUNNER / 'viewer.py', RUNNER / 'webui.py', RUNNER / 'vehicle_sim_cli.py', ROOT / 'tools/check_hypervisor.py'):
+    for path in (RUNNER / 'viewer.py', RUNNER / 'webui.py', RUNNER / 'vehicle_sim_cli.py', ROOT / 'tools/check_runtime.py'):
         if not path.is_file():
             raise SystemExit('Missing launcher component: ' + str(path))
     if args.check:
@@ -290,7 +312,7 @@ def main():
         instance.close()
         return
     root = tk.Tk()
-    Launcher(root)
+    Launcher(root, args.accelerator)
     root.mainloop()
     instance.close()
 
