@@ -81,7 +81,7 @@ class NativeSocketRendererBridge(SocketRendererBridge):
         result['kind'] = 'NATIVE_LOCALHOST_RENDERER_CONNECTION'
         if 'GLHOST_DMA_CONFIG' in self.extra_env:
             result['kind'] = 'BOUNDED_GUEST_DMA_RENDERER_CONNECTION'
-            result['dma_counts'] = self.native_dma_counts
+            result['dma_counts'] = getattr(self, 'native_dma_counts', (0, 0))
         result['protocol_capture_enabled'] = False
         result['native_byte_counts_seen'] = getattr(self, 'native_counts_seen', False)
         if self.log_dir.exists():

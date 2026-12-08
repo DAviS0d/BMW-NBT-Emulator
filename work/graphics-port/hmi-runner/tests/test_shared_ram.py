@@ -36,6 +36,17 @@ class SharedRamTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             region.read(-1, 4)
 
+    def test_qemu_path_escapes_commas_and_rejects_line_breaks(self):
+        with tempfile.TemporaryDirectory(prefix="nbt,") as directory:
+            ram = SharedGuestRam(directory)
+            try:
+                self.assertIn(f"mem-path={str(ram.path).replace(',', ',,')},share=on",
+                              ram.qemu_arguments()[1])
+            finally:
+                ram.close()
+        with self.assertRaisesRegex(ValueError, "line breaks"):
+            SharedGuestRam(self.folder / "invalid\npath")
+
     def test_stale_identity_permissions_and_out_of_bounds_are_rejected(self):
         self.write_descriptor(created=1)
         with self.assertRaises(OSError):

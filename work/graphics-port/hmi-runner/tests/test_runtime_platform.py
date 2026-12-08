@@ -2,6 +2,7 @@ from pathlib import Path
 import os
 import sys
 import unittest
+import tempfile
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "qemu"))
@@ -39,6 +40,15 @@ class PlatformTests(unittest.TestCase):
         self.assertFalse(host.retry_with_tcg("auto", "tcg", failed))
         self.assertFalse(host.retry_with_tcg("auto", "kvm", failed, stopping=True))
         self.assertFalse(host.retry_with_tcg("auto", "kvm", {**failed, "startup_ready": True}))
+
+    def test_preflight_accepts_extensionless_renderer_and_rejects_lfs_pointer(self):
+        with tempfile.TemporaryDirectory() as directory:
+            renderer = Path(directory) / "nbt-glhost-v2"
+            renderer.write_bytes(b"\x7fELF")
+            self.assertEqual(host.dependency_errors([renderer]), [])
+            firmware = Path(directory) / "source.ifs"
+            firmware.write_text("version https://git-lfs.github.com/spec/v1\noid sha256:fixture\n")
+            self.assertIn("Git LFS pointer", host.dependency_errors([firmware])[0])
 
 
 if __name__ == "__main__":

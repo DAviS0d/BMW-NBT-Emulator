@@ -14,6 +14,8 @@ class SharedGuestRam:
     def __init__(self, folder):
         self.folder = Path(folder).resolve()
         self.path = self.folder / "guest.ram"
+        if "\n" in str(self.path) or "\r" in str(self.path):
+            raise ValueError("Shared RAM path cannot contain line breaks")
         self.fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_NOFOLLOW, 0o600)
         try:
             os.ftruncate(self.fd, RAM_BYTES)
@@ -24,7 +26,8 @@ class SharedGuestRam:
             raise
 
     def qemu_arguments(self):
-        return ["-object", f"memory-backend-file,id=nbtram,size={RAM_BYTES},mem-path={self.path},share=on",
+        path = str(self.path).replace(",", ",,")
+        return ["-object", f"memory-backend-file,id=nbtram,size={RAM_BYTES},mem-path={path},share=on",
                 "-machine", "pc,memory-backend=nbtram"]
 
     def publish(self, pid, qmp):

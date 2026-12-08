@@ -16,6 +16,7 @@ import time
 import traceback
 import socket
 import io
+import signal
 from datetime import datetime, timezone
 from pathlib import Path
 import tkinter as tk
@@ -907,27 +908,34 @@ def main():
         parser.error('Legacy profiles are Windows-only. Use --accelerator tcg with the current profile.')
     host.qemu_path()
     if not any((args.software, args.previous, args.fast, args.legacy)):
-        missing = [p for p in DEFAULT_PROFILE_FILES if not (p.is_dir() and any(p.iterdir()) if p.name == "shader-cache"
-                                                             else p.is_file())]
+        dependencies = [NATIVE_IFS if args.native and p == DEFAULT_IFS else p for p in DEFAULT_PROFILE_FILES]
+        missing = host.dependency_errors([*dependencies, host.qemu_path()])
         if missing:
             # RUN_NBT.cmd starts the viewer without a console: report in a window too.
             text = ("Required default profile files are missing (firmware or tools):\n\n" +
-                    "\n".join(str(p.relative_to(WORKSPACE)) for p in missing) +
+                    "\n".join(missing) +
                     "\n\nSee the Firmware section in README.md.")
             print(text, file=sys.stderr)
             try:
-                from tkinter import messagebox
-                hidden = tk.Tk()
-                hidden.withdraw()
-                messagebox.showerror("NBT emulator", text)
-                hidden.destroy()
+                if args.smoke_test is None:
+                    from tkinter import messagebox
+                    hidden = tk.Tk()
+                    hidden.withdraw()
+                    messagebox.showerror("NBT emulator", text)
+                    hidden.destroy()
             except tk.TclError:
                 pass
             raise SystemExit(2)
-    root = tk.Tk()
+    try:
+        root = tk.Tk()
+    except tk.TclError as error:
+        raise SystemExit(f"Cannot open the desktop display: {error}. "
+                         "Start a desktop session or enable WSLg/XWayland.") from error
     app = LiveViewer(root, args.smoke_test, args.software, args.previous, args.fast, args.legacy, args.native,
                      args.accelerator)
     app._instance_socket = instance
+    if not host.WINDOWS:
+        signal.signal(signal.SIGTERM, lambda *_: app.request_close("signal_sigterm"))
     try:
         root.mainloop()
     except KeyboardInterrupt:

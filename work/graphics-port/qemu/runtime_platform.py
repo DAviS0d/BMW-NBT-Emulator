@@ -34,6 +34,22 @@ def renderer_path():
     ))).resolve()
 
 
+def dependency_errors(paths):
+    errors = []
+    for path in paths:
+        path = Path(path)
+        if path.name == "shader-cache":
+            if not path.is_dir() or not any(path.glob("*.glsl")):
+                errors.append(f"{path}: missing firmware-derived GLSL shader cache")
+        elif not path.is_file():
+            errors.append(f"{path}: missing required file")
+        else:
+            with path.open("rb") as stream:
+                if stream.read(80).startswith(b"version https://git-lfs.github.com/spec/v1"):
+                    errors.append(f"{path}: Git LFS pointer, actual file content is missing")
+    return errors
+
+
 def process_identity(pid):
     if not isinstance(pid, int) or pid <= 0:
         raise ProcessLookupError("Invalid process ID")

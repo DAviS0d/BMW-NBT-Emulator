@@ -311,7 +311,11 @@ def main():
     except OSError:
         instance.close()
         return
-    root = tk.Tk()
+    try:
+        root = tk.Tk()
+    except tk.TclError as error:
+        raise SystemExit(f"Cannot open the desktop display: {error}. "
+                         "Start a desktop session or enable WSLg/XWayland.") from error
     Launcher(root, args.accelerator)
     root.mainloop()
     instance.close()
