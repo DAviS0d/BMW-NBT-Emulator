@@ -24,12 +24,13 @@ ROTARY_KEYS = (13, 14)
 class NativeInputSession:
     def __init__(self, info, stop_event, on_event=None, rotary_version=1,
                  button_hold_seconds=.075, button_release_gap_seconds=.075,
-                 extra_peripherals=(), doom_extension=False, native_extension=False):
+                 extra_peripherals=(), doom_extension=False, native_extension=False, shutdown_event=None):
         self.folder = Path(info['run_directory'])
         self.port = info['input_port']
         self.fast_transport = info.get('input_kind') == 'virtio'
         self.keyboard_hal = bool(info.get('keyboard_hal'))
         self.stop_event = stop_event
+        self.shutdown_event = shutdown_event if shutdown_event is not None else stop_event
         self.on_event = on_event or (lambda item: None)
         self.extra_peripherals = tuple(extra_peripherals)
         self.doom_extension = bool(doom_extension)
@@ -255,6 +256,7 @@ class NativeInputSession:
                         action = json.loads(line)['action']
                         if action == 'stop':
                             event('stop_requested_by_controller_client')
+                            self.shutdown_event.set()
                             self.stop_event.set()
                             return
                         self.actions.put(action)
@@ -266,6 +268,7 @@ class NativeInputSession:
                     try:
                         if action == 'stop':
                             event('stop_requested_by_controller_client')
+                            self.shutdown_event.set()
                             self.stop_event.set()
                             continue
                         if self.native_extension and action in KEYBOARD_KEYS:
