@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <wchar.h>
 
+#ifdef _WIN32
 typedef LONG (NTAPI *nt_write_vm_fn)(HANDLE, PVOID, PVOID, SIZE_T, PSIZE_T);
 typedef ULONG (NTAPI *rtl_status_fn)(LONG);
 
@@ -22,6 +23,15 @@ static void resolve_ntdll(void)
         g_nt_status_to_dos = (rtl_status_fn)(void *)GetProcAddress(nt, "RtlNtStatusToDosError");
     }
 }
+#else
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <time.h>
+#include <limits.h>
+static void resolve_ntdll(void) {}
+#endif
 
 /* ------------------------------------------------------------------ guarded memory access (section 5.4) */
 static int write_allowed(uint32_t off, uint32_t n)
@@ -34,12 +44,17 @@ int glh_dma_mem_read(glh_dma *d, uint32_t off, void *dst, uint32_t n)
 {
     if ((uint64_t)off + n > DMA_REGION_BYTES || off >= DMA_REGION_BYTES) return -GLH_EINVAL;
     if (n == 0) return 0;
+#ifdef _WIN32
     SIZE_T done = 0;
     if (!ReadProcessMemory(d->process, d->remote + off, dst, n, &done) || done != n) {
         glh_log("GLHOST_DMA_MEMORY_ERROR write=0 offset=%u count=%u done=%llu winerror=%lu",
                 off, n, (unsigned long long)done, (unsigned long)GetLastError());
         return -GLH_EIO;
     }
+#else
+    if (!d->remote) return -GLH_EIO;
+    MemoryBarrier(); memcpy(dst, d->remote + off, n); MemoryBarrier();
+#endif
     return 0;
 }
 
@@ -48,6 +63,7 @@ int glh_dma_mem_write(glh_dma *d, uint32_t off, const void *src, uint32_t n)
     if ((uint64_t)off + n > DMA_REGION_BYTES || off >= DMA_REGION_BYTES) return -GLH_EINVAL;
     if (!write_allowed(off, n)) return -GLH_EPERM;
     if (n == 0) return 0;
+#ifdef _WIN32
     SIZE_T done = 0;
     unsigned long err = 0;
     int ok;
@@ -64,6 +80,10 @@ int glh_dma_mem_write(glh_dma *d, uint32_t off, const void *src, uint32_t n)
                 off, n, (unsigned long long)done, err);
         return -GLH_EIO;
     }
+#else
+    if (!d->remote) return -GLH_EIO;
+    MemoryBarrier(); memcpy(d->remote + off, src, n); MemoryBarrier();
+#endif
     return 0;
 }
 
@@ -91,7 +111,13 @@ static int publish_cursor(glh_dma *d, uint32_t off, uint32_t v)
     return rc;
 }
 
-static int cancelled(glh_dma *d) { return d->cancel && *d->cancel != 0; }
+static int cancelled(glh_dma *d) {
+#ifdef _WIN32
+    return d->cancel && *d->cancel != 0;
+#else
+    return d->cancel && __atomic_load_n(d->cancel, __ATOMIC_ACQUIRE) != 0;
+#endif
+}
 
 static int alloc_cache(glh_dma *d)
 {
@@ -117,10 +143,14 @@ int glh_dma_open_local(glh_dma *d, uint8_t *region, volatile LONG *cancel)
 {
     memset(d, 0, sizeof *d);
     resolve_ntdll();
+#ifdef _WIN32
     d->process = GetCurrentProcess();
+    d->pid = GetCurrentProcessId();
+#else
+    d->pid = (uint32_t)getpid();
+#endif
     d->remote = region;
     d->cancel = cancel;
-    d->pid = GetCurrentProcessId();
     glh_idle_init(&d->idle);
     if (!alloc_cache(d)) return -1;
     return adopt_cursors(d);
@@ -215,7 +245,12 @@ void glh_dma_signal_stop(glh_dma *d)
 void glh_dma_close(glh_dma *d)
 {
     if (!d) return;
+#ifdef _WIN32
     if (d->own_handle && d->process) CloseHandle(d->process);
+#else
+    if (d->mapping) munmap(d->mapping, d->mapping_size);
+    d->mapping = NULL;
+#endif
     d->process = NULL;
     d->remote = NULL;
     free(d->cache);
@@ -224,6 +259,7 @@ void glh_dma_close(glh_dma *d)
 }
 
 /* ------------------------------------------------------------------ attach (section 5.3) */
+#ifdef _WIN32
 static int read_config(const char *path, uint32_t *pid, uint64_t *base, uint64_t *size, uint64_t *ctime)
 {
     FILE *f = fopen(path, "rb");
@@ -315,3 +351,6 @@ fail:
     glh_dma_close(d);
     return -1;
 }
+#else
+#include "linux_dma_attach.inc"
+#endif

@@ -16,6 +16,13 @@ import libraries and the Zig toolchain). No previous project code was read.
 
 ## Build
 
+Linux ARM64/Pi also has a native host implementation. From the repository root
+on the Pi, run `sh tools/raspberry_pi/build-renderer.sh`. This reuses the opcode
+executor, validator and shader loader with POSIX transport/publication and
+bounded shared-file DMA. It links Mesa EGL/GLES instead of Windows ANGLE.
+The original NBT menu and native input were verified on Pi 4. See
+[Pi setup and current limits](../../docs/RASPBERRY_PI.md).
+
 ```
 cd work\bridge-v2
 py -3 build.py            # guest + host, prints the sha256 of each output
@@ -101,8 +108,13 @@ Host (`host/`):
 * `render.c` — window/initial frame, clients (own context + pbuffer + 2²⁰-entry name table +
   blend metadata), opcode table of §5.8 with exactly the hidden GL calls of §5.9.
 * `publish.c` — readback stays on the GL thread; the RGBA buffer is swapped with the worker's
-  buffer (no copy) after waiting for the previous frame, so exactly one frame can be pending and
-  none is skipped; `.tmp` + `MoveFileEx(REPLACE_EXISTING|WRITE_THROUGH)`.
+  buffer (no copy). File only: it waits for the previous frame, so exactly one frame can be pending
+  and none is skipped; `.tmp` + `MoveFileEx(REPLACE_EXISTING)` (no write-through flush).
+* `present.c` — with `MHI2_GL_WINDOW=<HWND>` the renderer creates a hidden, disabled child window
+  (`NbtNativeDisplay`) inside the viewer and draws every frame into it with GDI (~0.5 ms). The GL
+  thread then never waits (the display takes the newest frame), `frame.ppm` is replaced at most
+  every 250 ms, and `frame.ppm.stats` reports frames, fps, present time and dropped frames once a
+  second. The viewer positions and shows the window; `NBT_TK_DISPLAY=1` keeps the Tk display.
 
 ## Spec ambiguities and the choices made
 

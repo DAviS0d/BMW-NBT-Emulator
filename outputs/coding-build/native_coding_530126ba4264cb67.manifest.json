@@ -1,0 +1,47 @@
+{
+  "type": "EXPERIMENTAL_REPACKED_QNX_IFS",
+  "source": "C:\\Users\\david\\Documents\\GitHub\\BMW-NBT-Emulator\\outputs\\native-integration\\build-1795877343909649200\\native.ifs",
+  "source_sha256": "84679f6215d3863d00ab3ec6bac94ded1272f7ee7c83ccaa8d96eefd81cd81d7",
+  "output": "C:\\Users\\david\\Documents\\GitHub\\BMW-NBT-Emulator\\outputs\\coding-build\\native_coding_530126ba4264cb67.ifs",
+  "output_sha256": "5f376cebe8409a44d3436f6338db59b43152019bbe234f73aaa7f6ed72b3d3b1",
+  "source_size": 262357148,
+  "output_size": 262484768,
+  "startup_size": 105816,
+  "startup_instructions_preserved": true,
+  "startup_checksum_valid": true,
+  "imagefs_checksum_valid": true,
+  "imagefs_header_offset": 105816,
+  "imagefs_size": 262378948,
+  "stored_size": 262484764,
+  "ram_size": 262484764,
+  "directory_offset": 262270756,
+  "entry_count": 1052,
+  "files": [
+    {
+      "path": "boot/lib/libnbt_offline_syset.so",
+      "operation": "replace",
+      "host_source": "C:\\Users\\david\\Documents\\GitHub\\BMW-NBT-Emulator\\outputs\\coding-build\\build-530126ba4264cb67\\libnbt_offline_syset.so",
+      "size": 15484,
+      "image_offset": 262255272,
+      "absolute_offset": 262361088,
+      "sha256": "2202b454449b28903178e975df07f1abd5c89f4f07ec2a173f3a66eee273266d",
+      "original_size": 15640,
+      "original_sha256": "dcbe5bb49300db96290c4c0dcdbede769a2ef73533478892f5320c548b131a93"
+    }
+  ],
+  "added_directories": [],
+  "trailing_bytes_preserved": 4,
+  "references": [
+    "https://raw.githubusercontent.com/vocho/openqnx/master/trunk/services/system/public/sys/image.h",
+    "https://qnx.com/developers/docs/6.4.0/neutrino/building/load_process.html"
+  ],
+  "runtime_boot_verified": false,
+  "ncd": "C:\\Users\\david\\Documents\\GitHub\\BMW-NBT-Emulator\\coding\\CAFD_00000DED_003_012_025.ncd",
+  "coding_version": "3.12.25",
+  "identity": {
+    "stream": "07c85c047bf7538b29aca38a9eee64a93413a40a9ad0358bd907d568d130def1",
+    "source": "84679f6215d3863d00ab3ec6bac94ded1272f7ee7c83ccaa8d96eefd81cd81d7",
+    "provider": "63b9af61e849864f630ae03ff9d273da48f873dcf723f22e6c075a652635bcb7",
+    "version": 1
+  }
+}

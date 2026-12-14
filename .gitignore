@@ -8,3 +8,21 @@
 *.log
 __pycache__/
 *.pyc
+
+# Local SSH tooling and Raspberry Pi diagnostic evidence (no credentials).
+outputs/pi-tools/
+outputs/raspberry-pi/
+
+# Emulated KOMBI settings (units, language, clock offset)
+work/graphics-port/hmi-runner/kombi-state.json
+
+# Firmware-derived KOMBI 6WB data (BMW graphics, signal names) - local only
+outputs/kombi-6wb/
+
+# DKOMBI firmware, extracted resources and bring-up evidence (local only)
+outputs/dkombi5/
+outputs/live-cockpit/
+
+# Manual IFS backups and regenerable native-integration build artifacts (local only; too big for GitHub, not needed to run)
+work/bridge-v2/ifs/*.before-*.ifs
+outputs/native-integration/build-*/

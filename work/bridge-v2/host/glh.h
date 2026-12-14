@@ -4,8 +4,17 @@
 #ifndef GLH_H
 #define GLH_H
 
+#ifdef _WIN32
 #include <winsock2.h>
 #include <windows.h>
+#else
+#include <stdint.h>
+typedef int32_t LONG;
+typedef void *HANDLE;
+typedef struct { int64_t QuadPart; } LARGE_INTEGER;
+#define MemoryBarrier() __atomic_thread_fence(__ATOMIC_SEQ_CST)
+#define YieldProcessor() __asm__ __volatile__("" ::: "memory")
+#endif
 #include <stdint.h>
 #include <stddef.h>
 #include <string.h>
@@ -56,6 +65,10 @@ typedef struct glh_dma {
     uint64_t bytes_read, bytes_written;
     volatile LONG *cancel;
     int last_error;
+#ifndef _WIN32
+    void *mapping;
+    size_t mapping_size;
+#endif
     glh_idle idle;
 } glh_dma;
 
@@ -89,6 +102,11 @@ void glh_publish_init(void);
 void glh_publish_async(uint8_t **pixels, int w, int h, const char *path); /* may swap *pixels */
 int  glh_publish_sync(const uint8_t *pixels, int w, int h, const char *path);
 void glh_publish_shutdown(void);
+
+/* present.c - direct display into the viewer's child window (MHI2_GL_WINDOW) */
+int  glh_present_init(void);                                   /* 1 = window active */
+int  glh_present_frame(const uint8_t *rgba, int w, int h);     /* 1 = window alive */
+void glh_present_shutdown(void);
 
 /* shaders.c */
 uint64_t glh_fnv1a64(const uint8_t *p, size_t n);

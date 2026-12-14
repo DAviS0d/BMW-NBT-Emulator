@@ -14,7 +14,7 @@ ZIG = os.path.join(REPO, "work", "graphics-port", "toolchain", "zig-x86_64-windo
 ANGLE = os.path.join(REPO, "work", "graphics-port", "host", "angle", "angle-x64")
 
 GUEST_SOURCES = ["rt.c", "virtio.c", "dma.c", "link.c", "gles.c", "egl.c", "stubs.c", "input.c", "keyboard.c"]
-HOST_SOURCES = ["main.c", "logx.c", "channel.c", "dmaring.c", "idle.c", "validate.c", "render.c", "publish.c", "shaders.c"]
+HOST_SOURCES = ["main.c", "logx.c", "channel.c", "dmaring.c", "idle.c", "validate.c", "render.c", "publish.c", "present.c", "shaders.c"]
 
 GUEST_FLAGS = [
     "-target", "x86-linux-gnu", "-mcpu=pentium4", "-mstackrealign",
@@ -67,7 +67,7 @@ def host_link_inputs():
     return [
         "-I", os.path.join(ANGLE, "include"),
         os.path.join(lib, "libEGL.dll.lib"), os.path.join(lib, "libGLESv2.dll.lib"),
-        "-lws2_32", "-lkernel32", "-luser32",
+        "-lws2_32", "-lkernel32", "-luser32", "-lgdi32",
     ]
 
 

@@ -1,5 +1,5 @@
 /* © 2026 davisod & JEtsKi
- * nbt-glhost-v2 (bridge v2, host): PPM frame publication - atomic write-through replace, one off-thread worker.
+ * nbt-glhost-v2 (bridge v2, host): PPM frame publication (atomic replace) and direct window display, one off-thread worker.
  */
 #include "glh.h"
 #include <stdio.h>
@@ -36,39 +36,128 @@ int glh_publish_sync(const uint8_t *rgba, int w, int h, const char *path)
         DWORD put = 0;
         BOOL wr = WriteFile(f, file, (DWORD)total, &put, NULL) && put == total;
         BOOL cl = CloseHandle(f);
-        if (wr && cl) ok = MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+        if (wr && cl) ok = MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING) != 0;
     }
     free(tmp);
     free(file);
     return ok;
 }
 
-/* ------------------------------------------------------------------ worker: at most one pending frame */
+/* ------------------------------------------------------------------ worker
+ * File only: at most one pending frame, the GL thread waits for the previous one (none skipped).
+ * Direct window (present.c): the GL thread never waits; the worker draws the newest frame and
+ * replaces the file at most every PPM_WINDOW_MS (the viewer then only needs it for status/proofs).
+ */
+#define PPM_WINDOW_MS 250
+
 static struct {
     CRITICAL_SECTION lock;
     CONDITION_VARIABLE changed;
     HANDLE thread;
-    uint8_t *buf;            /* frame owned by the worker */
+    uint8_t *buf;            /* pending frame, handed over by the GL thread */
     size_t cap;
-    int w, h;
+    uint8_t *work;           /* frame owned by the worker */
+    size_t work_cap;
+    int w, h, ww, wh;
     char path[PATH_LIMIT + 1];
-    int pending, busy, stop, ready;
+    int pending, busy, stop, ready, window;
+    int dirty;               /* window mode: newest frame not yet in the file */
+    ULONGLONG last_file, stats_start;
+    uint32_t presented, stats_frames, dropped;
+    double present_seconds;
+    LARGE_INTEGER qpf;
 } P;
+
+static void write_stats(ULONGLONG now)
+{
+    double secs = (double)(now - P.stats_start) / 1000.0;
+    if (secs < 1.0 || !P.path[0]) return;
+    char text[160], file[PATH_LIMIT + 16], tmp[PATH_LIMIT + 20];
+    double fps = P.stats_frames / secs;
+    double ms = P.stats_frames ? P.present_seconds * 1000.0 / P.stats_frames : 0.0;
+    int n = snprintf(text, sizeof text, "frames=%u fps=%.1f present_ms=%.2f dropped=%u\n",
+                     P.presented, fps, ms, P.dropped);
+    snprintf(file, sizeof file, "%s.stats", P.path);
+    snprintf(tmp, sizeof tmp, "%s.stats.tmp", P.path);
+    HANDLE f = CreateFileA(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (f != INVALID_HANDLE_VALUE) {
+        DWORD put = 0;
+        BOOL ok = WriteFile(f, text, (DWORD)n, &put, NULL);
+        CloseHandle(f);
+        if (ok) MoveFileExA(tmp, file, MOVEFILE_REPLACE_EXISTING);
+    }
+    P.stats_start = now;
+    P.stats_frames = 0;
+    P.present_seconds = 0.0;
+}
 
 static DWORD WINAPI publish_main(LPVOID arg)
 {
     (void)arg;
     EnterCriticalSection(&P.lock);
     for (;;) {
-        while (!P.pending && !P.stop) SleepConditionVariableCS(&P.changed, &P.lock, INFINITE);
-        if (!P.pending) break;
-        P.pending = 0;
-        P.busy = 1;
+        if (P.pending) {
+            /* take the newest frame: exchange the pending buffer with the worker's own */
+            uint8_t *t = P.work; size_t tc = P.work_cap;
+            P.work = P.buf; P.work_cap = P.cap;
+            P.buf = t; P.cap = tc;
+            P.ww = P.w; P.wh = P.h;
+            P.pending = 0;
+            P.busy = 1;
+            LeaveCriticalSection(&P.lock);
+            int shown = 0;
+            ULONGLONG now = GetTickCount64();
+            if (P.window) {
+                LARGE_INTEGER a, b;
+                QueryPerformanceCounter(&a);
+                shown = glh_present_frame(P.work, P.ww, P.wh);
+                QueryPerformanceCounter(&b);
+                if (shown) {
+                    P.presented++;
+                    P.stats_frames++;
+                    P.present_seconds += (double)(b.QuadPart - a.QuadPart) / (double)P.qpf.QuadPart;
+                }
+            }
+            if (!shown || now - P.last_file >= PPM_WINDOW_MS) {
+                glh_publish_sync(P.work, P.ww, P.wh, P.path);
+                P.last_file = GetTickCount64();
+                P.dirty = 0;
+            } else {
+                P.dirty = 1;
+            }
+            if (shown) write_stats(GetTickCount64());
+            EnterCriticalSection(&P.lock);
+            P.busy = 0;
+            WakeAllConditionVariable(&P.changed);
+            continue;
+        }
+        if (P.stop) break;
+        if (P.dirty || P.window) {
+            /* window mode: bring the file up to date and keep the frame rate file fresh */
+            ULONGLONG now = GetTickCount64();
+            ULONGLONG due = P.dirty ? P.last_file + PPM_WINDOW_MS : P.stats_start + 1000;
+            if (now >= due) {
+                LeaveCriticalSection(&P.lock);
+                if (P.dirty) {
+                    glh_publish_sync(P.work, P.ww, P.wh, P.path);
+                    P.last_file = GetTickCount64();
+                    P.dirty = 0;
+                } else {
+                    write_stats(now);
+                }
+                EnterCriticalSection(&P.lock);
+                continue;
+            }
+            SleepConditionVariableCS(&P.changed, &P.lock, (DWORD)(due - now));
+        } else {
+            SleepConditionVariableCS(&P.changed, &P.lock, INFINITE);
+        }
+    }
+    if (P.dirty) {
         LeaveCriticalSection(&P.lock);
-        glh_publish_sync(P.buf, P.w, P.h, P.path);
+        glh_publish_sync(P.work, P.ww, P.wh, P.path);
         EnterCriticalSection(&P.lock);
-        P.busy = 0;
-        WakeAllConditionVariable(&P.changed);
+        P.dirty = 0;
     }
     LeaveCriticalSection(&P.lock);
     return 0;
@@ -78,6 +167,9 @@ void glh_publish_init(void)
 {
     InitializeCriticalSection(&P.lock);
     InitializeConditionVariable(&P.changed);
+    QueryPerformanceFrequency(&P.qpf);
+    P.window = glh_present_init();
+    P.stats_start = GetTickCount64();
     P.thread = CreateThread(NULL, 0, publish_main, NULL, 0, NULL);
     P.ready = P.thread != NULL;
 }
@@ -88,14 +180,18 @@ void glh_publish_async(uint8_t **pixels, int w, int h, const char *path)
     size_t need = (size_t)w * (size_t)h * 4;
     if (!P.ready || !path || strlen(path) > PATH_LIMIT) { glh_publish_sync(*pixels, w, h, path); return; }
     EnterCriticalSection(&P.lock);
-    while (P.pending || P.busy) SleepConditionVariableCS(&P.changed, &P.lock, INFINITE);
+    if (P.window) {
+        if (P.pending) P.dropped++;                  /* the display only needs the newest frame */
+    } else {
+        while (P.pending || P.busy) SleepConditionVariableCS(&P.changed, &P.lock, INFINITE);
+    }
     if (P.cap != need) {
         uint8_t *nb = (uint8_t *)realloc(P.buf, need);
         if (!nb) { LeaveCriticalSection(&P.lock); glh_publish_sync(*pixels, w, h, path); return; }
         P.buf = nb;
         P.cap = need;
     }
-    /* hand the freshly read frame to the worker and take its old buffer back (same size) */
+    /* hand the freshly read frame to the worker and take the pending buffer back (same size) */
     uint8_t *mine = *pixels;
     *pixels = P.buf;
     P.buf = mine;
@@ -119,4 +215,5 @@ void glh_publish_shutdown(void)
     CloseHandle(P.thread);
     P.thread = NULL;
     P.ready = 0;
+    glh_present_shutdown();
 }
