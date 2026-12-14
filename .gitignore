@@ -25,4 +25,5 @@ outputs/live-cockpit/
 
 # Manual IFS backups and regenerable native-integration build artifacts (local only; too big for GitHub, not needed to run)
 work/bridge-v2/ifs/*.before-*.ifs
-outputs/native-integration/build-*/
+outputs/native-integration/build-*/*
+!outputs/native-integration/build-*/native.ifs
