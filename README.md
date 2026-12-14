@@ -90,6 +90,26 @@ The emulator expects the firmware-derived files **at exactly these paths**. If a
 
 Without the optional files, the emulator starts without the startup screen. The firmware belongs to BMW AG / Harman / NVIDIA.
 
+## Installation on Windows
+
+1. Install [Git for Windows](https://gitforwindows.org/) and make sure `git lfs version` works in PowerShell. If Git LFS is missing, [install it](https://git-lfs.com/).
+2. Install [Python 3 for Windows](https://www.python.org/downloads/windows/) with Tkinter and the `py` launcher. Run `py -3 -m tkinter` to check the installation. A small Tk window should open.
+3. Enable **Windows Hypervisor Platform** in **Turn Windows features on or off**, then restart Windows if prompted.
+4. Open PowerShell in the folder where you want to install the emulator and run:
+
+   ```powershell
+   git lfs install
+   git clone https://github.com/DAviS0d/BMW-NBT-Emulator.git
+   cd BMW-NBT-Emulator
+   git lfs pull
+   ```
+
+   Git LFS downloads large files, including the boot image. GitHub's **Download ZIP** can contain pointer files in place of these downloads.
+
+5. Double-click `RUN_NBT.cmd` in the `BMW-NBT-Emulator` folder and choose **Start BMW emulator**. The launcher installs Pillow on first start if it is missing. To install it manually, run `py -3 -m pip install -r requirements.txt` from the project folder.
+
+If the viewer lists missing files, check the paths in [Firmware](#firmware). If you cloned the repository before installing Git LFS, run `git lfs install` and `git lfs pull` from the project folder.
+
 ## How to run
 
 Double-click:
