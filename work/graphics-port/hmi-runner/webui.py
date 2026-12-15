@@ -12,6 +12,8 @@ import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from vehicle_sim import VehicleSimulator
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'qemu'))
+import runtime_platform as host
 
 HERE = Path(__file__).resolve().parent
 ACTIONS = {'up', 'down', 'select', 'back', 'menu', 'option', 'tilt_left',
@@ -29,29 +31,16 @@ def read_json(path):
         return {}
 
 
-def alive(pid):
-    if not pid:
-        return False
-    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
-    kernel.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
-    kernel.OpenProcess.restype = ctypes.c_void_p
-    kernel.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
-    kernel.CloseHandle.argtypes = [ctypes.c_void_p]
-    handle = kernel.OpenProcess(0x1000, False, pid)
-    if not handle:
-        return False
-    try:
-        code = ctypes.c_uint32()
-        return bool(kernel.GetExitCodeProcess(handle, ctypes.byref(code))) and code.value == 259
-    finally:
-        kernel.CloseHandle(handle)
+def alive(pid, identity=None):
+    return host.process_alive(pid, identity)
 
 
 def current():
     for folder in sorted((HERE / 'runs').glob('run-*'), reverse=True):
         info = read_json(folder / 'run-info.json')
         if (not (folder / 'result.json').exists()
-                and alive(info.get('owner_pid')) and alive(info.get('qemu_pid'))):
+                and alive(info.get('owner_pid'), info.get('owner_identity'))
+                and alive(info.get('qemu_pid'), info.get('qemu_identity'))):
             return folder, info
     return None, {}
 
@@ -76,11 +65,11 @@ def start():
     with LOCK:
         if current()[0] or time.monotonic() - STARTED < 45:
             return
-        python = viewer_python().with_name('pythonw.exe')
+        python = host.gui_python(viewer_python())
         native = HERE.parents[1] / 'bridge-v2/ifs/walthread_keyboard_dma_v2_native.ifs'
         arguments = ['--native'] if native.exists() else []
         subprocess.Popen([str(python), str(HERE / 'viewer.py'), *arguments], cwd=HERE,
-                         creationflags=subprocess.CREATE_NO_WINDOW)
+                         creationflags=host.NO_WINDOW)
         STARTED = time.monotonic()
 
 

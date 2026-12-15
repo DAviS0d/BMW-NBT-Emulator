@@ -26,6 +26,7 @@ sys.path.insert(0, str(GRAPHICS / "qemu"))
 from qnx_graphics_probe import QEMU, load_boot_experiment, classify_qnx_evidence
 from stdio_socket_bridge import SocketRendererBridge
 from native_socket_bridge import NativeSocketRendererBridge
+import runtime_platform as host
 
 
 
@@ -47,7 +48,9 @@ def hypervisor_available():
 
 
 def virtual_apic_frequency(accelerator):
-    if accelerator == 'tcg':
+    if accelerator in ('tcg', 'kvm'):
+        # KVM uses the in-kernel LAPIC's 1 ns APIC bus cycle. Do not select
+        # userspace IRQ emulation: some WSL kernels cannot provide that model.
         return 1_000_000_000
     # WHPX is 64-bit only; the viewer can be launched by 32-bit Python.
     if struct.calcsize("P") == 4:
@@ -95,16 +98,35 @@ $frequency
 
 class QmpMonitor:
     """Structured local QEMU control; avoids HMP readline input races."""
-    def __init__(self, port, log_path, timeout=2):
-        self.socket = socket.create_connection(("127.0.0.1", port), timeout=timeout)
-        self.socket.settimeout(timeout)
-        self.reader = self.socket.makefile("rb")
-        self.log = Path(log_path).open("w", encoding="utf-8")
+    def __init__(self, port, log_path, timeout=10):
+        self.log = Path(log_path).open("a", encoding="utf-8")
         self.serial = 0
-        greeting = self._receive()
-        if "QMP" not in greeting:
-            raise RuntimeError("Unexpected QEMU monitor greeting")
-        self.command("qmp_capabilities")
+        deadline = time.monotonic() + 10
+        while True:
+            self.socket = None
+            self.reader = None
+            try:
+                self.socket = socket.create_connection(("127.0.0.1", port), timeout=timeout)
+                self.socket.settimeout(timeout)
+                self.reader = self.socket.makefile("rb")
+                greeting = self._receive()
+                break
+            except (OSError, EOFError):
+                if self.reader is not None:
+                    self.reader.close()
+                if self.socket is not None:
+                    self.socket.close()
+                if time.monotonic() >= deadline:
+                    self.log.close()
+                    raise
+                time.sleep(.1)
+        try:
+            if "QMP" not in greeting:
+                raise RuntimeError("Unexpected QEMU monitor greeting")
+            self.command("qmp_capabilities")
+        except BaseException:
+            self.close()
+            raise
 
     def _record(self, direction, message):
         self.log.write(json.dumps({"direction": direction, "message": message}) + "\n")
@@ -272,7 +294,7 @@ def run(source, seconds=30, transport="virtio", input_port=None, synchronize_clo
         instruction_counting=True, stop_event=None, on_ready=None, capture_protocol=True,
         retain_boot_image=True, idle_sleep=False, virtio_port=0, input_virtio=False, icount_shift=6,
         keyboard_hal=False, accelerator="tcg", direct_renderer=False, block_publication=False,
-        dma_transport=False, renderer_path=None):
+        dma_transport=False, renderer_path=None, startup_timeout=None):
     if transport not in ("virtio", "uart") or not 1 <= seconds <= 43200:
         raise ValueError("Require seconds 1..43200 and transport virtio|uart")
     if input_port is not None and (transport != 'virtio' or not 0 <= input_port <= 65535):
@@ -283,18 +305,20 @@ def run(source, seconds=30, transport="virtio", input_port=None, synchronize_clo
         raise ValueError('Virtio input requires graphics port1 and an input port')
     if not 0 <= icount_shift <= 10:
         raise ValueError('Require icount shift 0..10')
-    if accelerator not in ('tcg', 'whpx'):
-        raise ValueError('Require accelerator tcg|whpx')
-    if accelerator == 'whpx' and instruction_counting:
-        raise ValueError('WHPX requires instruction_counting=False')
+    if accelerator not in (('tcg', 'whpx') if host.WINDOWS else ('tcg', 'kvm')):
+        raise ValueError('Unsupported accelerator for this host')
+    if accelerator != 'tcg' and instruction_counting:
+        raise ValueError('Hardware acceleration requires instruction_counting=False')
     if direct_renderer and capture_protocol:
         raise ValueError('Native renderer requires capture_protocol=False')
     if block_publication and not direct_renderer:
         raise ValueError('Block publication requires the native socket renderer')
     if dma_transport and (not direct_renderer or not block_publication):
         raise ValueError('DMA transport requires the native renderer and block publication')
+    if startup_timeout is not None and not 1 <= startup_timeout <= 600:
+        raise ValueError('Startup timeout must be 1..600 seconds')
     source = Path(source).resolve()
-    qemu_program = QEMU.with_name('qemu-system-x86_64.exe') if accelerator == 'whpx' or dma_transport else QEMU
+    qemu_program = host.qemu_path()
     renderer = GRAPHICS / ('host/nbt-glhost-socket.exe' if direct_renderer else 'host/nbt-glhost.exe')
     if block_publication:
         renderer = GRAPHICS / 'host/nbt-glhost-publish.exe'
@@ -302,13 +326,19 @@ def run(source, seconds=30, transport="virtio", input_port=None, synchronize_clo
         renderer = GRAPHICS / 'host/nbt-glhost-dma.exe'
     if renderer_path is not None:
         renderer = Path(renderer_path).resolve()
+    elif not host.WINDOWS:
+        renderer = host.renderer_path()
     dll_dir = GRAPHICS / "host/angle/angle-x64/bin"
-    for dependency in (source, qemu_program, renderer, dll_dir / "libEGL.dll", dll_dir / "libGLESv2.dll"):
+    dependencies = [source, qemu_program, renderer]
+    if host.WINDOWS:
+        dependencies.extend((dll_dir / "libEGL.dll", dll_dir / "libGLESv2.dll"))
+    for dependency in dependencies:
         if not dependency.is_file():
             raise FileNotFoundError(dependency)
-    ctypes.windll.kernel32.SetErrorMode(0x0001 | 0x0002 | 0x8000)
+    if host.WINDOWS:
+        ctypes.windll.kernel32.SetErrorMode(0x0001 | 0x0002 | 0x8000)
     folder = HERE / "runs" / f"run-{time.time_ns()}"
-    folder.mkdir(parents=True)
+    folder.mkdir(parents=True, mode=0o700)
     envelope = folder / "original_qnx_hmi.elf"
     boot = load_boot_experiment()
     apic_hz = virtual_apic_frequency(accelerator)
@@ -322,7 +352,8 @@ def run(source, seconds=30, transport="virtio", input_port=None, synchronize_clo
     with socket.socket() as reserve:
         reserve.bind(("127.0.0.1", 0))
         monitor_port = reserve.getsockname()[1]
-    accel_options = 'whpx,kernel-irqchip=on' if accelerator == 'whpx' else 'tcg,thread=single'
+    accel_options = (accelerator + ',kernel-irqchip=on'
+                     if accelerator != 'tcg' else 'tcg,thread=single')
     command = [str(qemu_program), "-machine", "pc", "-accel", accel_options, "-cpu", "qemu32",
                "-m", "512M", "-smp", "1", "-icount",
                (f"shift={icount_shift},align=on,sleep=on" if synchronize_clock else
@@ -334,7 +365,11 @@ def run(source, seconds=30, transport="virtio", input_port=None, synchronize_clo
     if not instruction_counting:
         at = command.index('-icount')
         del command[at:at+2]
-    chardev = f"socket,id=glbridge,host=127.0.0.1,port={port},server=on,wait=on,nodelay=on"
+    shared_ram = None
+    if not host.WINDOWS:
+        command.append("-S")
+    chardev = (f"socket,id=glbridge,host=127.0.0.1,port={port},server=on,"
+               f"wait={'on' if host.WINDOWS else 'off'},nodelay=on")
     if transport == "virtio":
         command.extend(["-device", f"virtio-serial-pci,id=vfast,disable-modern=on,disable-legacy=off,max_ports={3 if input_virtio else 2 if virtio_port else 1}",
                         "-chardev", chardev, "-device",
@@ -357,12 +392,13 @@ def run(source, seconds=30, transport="virtio", input_port=None, synchronize_clo
                             "MHI2_GL_FRAME": folder / "frame.ppm"}
     if dma_transport:
         renderer_environment['GLHOST_DMA_CONFIG'] = folder/'dma-config.txt'
-    bridge = bridge_type(port, renderer, dll_dir=dll_dir,
+    bridge = bridge_type(port, renderer, dll_dir=dll_dir if host.WINDOWS else None,
                                   log_dir=folder / "relay", capture=capture_protocol,
                                   extra_env=renderer_environment)
     result = {"test": "ORIGINAL_NBT_HMI_RUNTIME_DIAGNOSTIC", "transport": transport,
               "source_ifs": str(source), "image": image, "run_directory": str(folder),
               "owner_pid": os.getpid(),
+              "owner_identity": host.process_identity(os.getpid()),
               "qemu_command": command, "observation_seconds": seconds,
               "protocol_capture_enabled": bool(capture_protocol),
               "graphics_virtio_port": virtio_port if transport == 'virtio' else None,
@@ -378,7 +414,7 @@ def run(source, seconds=30, transport="virtio", input_port=None, synchronize_clo
         print('NBT_RUN_READY ' + json.dumps({'run_directory': str(folder),
                                               'input_port': input_port}), flush=True)
     (folder / 'run-info.json').write_text(json.dumps(result, indent=2), encoding='utf-8')
-    if on_ready is not None:
+    if on_ready is not None and host.WINDOWS:
         on_ready({'run_directory': str(folder), 'input_port': input_port,
                   'input_kind': 'virtio' if input_virtio else 'uart', 'keyboard_hal': keyboard_hal})
     process = None
@@ -388,13 +424,25 @@ def run(source, seconds=30, transport="virtio", input_port=None, synchronize_clo
     crash_seen_at = None
     with monitor_path.open("wb") as monitor, stderr_path.open("wb") as stderr:
         try:
-            process = subprocess.Popen(command, cwd=QEMU.parent, stdin=subprocess.PIPE,
+            if dma_transport and not host.WINDOWS:
+                from shared_ram import SharedGuestRam
+                shared_ram = SharedGuestRam(folder)
+                machine = command.index("-machine")
+                del command[machine:machine + 2]
+                command.extend(shared_ram.qemu_arguments())
+            process = subprocess.Popen(command, cwd=qemu_program.parent, stdin=subprocess.PIPE,
                                        stdout=monitor, stderr=stderr,
-                                       creationflags=subprocess.CREATE_NO_WINDOW)
-            bridge.start(connect_timeout=min(10, seconds))
+                                       creationflags=host.NO_WINDOW)
+            if host.WINDOWS:
+                bridge.start(connect_timeout=min(10, seconds))
             qmp = QmpMonitor(monitor_port, folder / "monitor-qmp.jsonl")
             result['qemu_pid'] = process.pid
-            if dma_transport:
+            result['qemu_identity'] = host.process_identity(process.pid)
+            if shared_ram is not None:
+                shared_ram.publish(process.pid, qmp)
+                result['dma_transport'] = {'backend': 'private_shared_ram',
+                    'config': str(folder / 'dma-config.txt'), 'guarded_adapter_allocation_only': True}
+            elif dma_transport:
                 layout = qmp.command('human-monitor-command', {'command-line':'info ramblock'})
                 (folder/'ramblock.txt').write_text(layout)
                 match = re.search(r'^\s*pc\.ram\s+\d+\s+KiB\s+(0x[0-9a-f]+)\s+(0x[0-9a-f]+)\s+(0x[0-9a-f]+)\s+(0x[0-9a-f]+)\s+rw', layout, re.M|re.I)
@@ -413,12 +461,26 @@ def run(source, seconds=30, transport="virtio", input_port=None, synchronize_clo
                 temporary.replace(config)
                 result['dma_transport']={'ram_map_from_qmp':True,'qemu_pid':process.pid,
                     'guarded_adapter_allocation_only':True,'config':str(config)}
+            if not host.WINDOWS:
+                bridge.start(connect_timeout=min(10, seconds))
+                if on_ready is not None:
+                    on_ready({'run_directory': str(folder), 'input_port': input_port,
+                              'input_kind': 'virtio' if input_virtio else 'uart', 'keyboard_hal': keyboard_hal})
+                qmp.command("cont")
             (folder/'run-info.json').write_text(json.dumps(result,indent=2),encoding='utf-8')
             deadline = started + seconds
+            startup_ready = False
             while True:
                 serial = read_text(serial_path)
                 hmi = classify_hmi(serial)
                 now = time.monotonic()
+                if startup_timeout is not None and not startup_ready:
+                    startup_ready = ((folder / 'frame.ppm').is_file() and
+                                     '"kind": "controller_configured"' in read_text(folder / 'controller-events.jsonl'))
+                    result['startup_ready'] = startup_ready
+                    if not startup_ready and now - started >= startup_timeout:
+                        stop_reason = 'startup_timeout'
+                        break
                 if stop_event is not None and stop_event.is_set():
                     stop_reason = 'requested_stop'
                     break
@@ -498,6 +560,8 @@ def run(source, seconds=30, transport="virtio", input_port=None, synchronize_clo
                     process.stdin.close()
                 if qmp is not None:
                     qmp.close()
+                if shared_ram is not None:
+                    shared_ram.close()
                 result["qemu_exit_code"] = process.returncode if process else None
     serial = read_text(serial_path)
     result["stop_reason"] = stop_reason
@@ -530,7 +594,7 @@ def run(source, seconds=30, transport="virtio", input_port=None, synchronize_clo
         result["hmi"]["process_observed"] and
         stop_reason in ("hmi_exit_recorded", "hmi_crash_without_exit_marker", "observation_limit", "requested_stop"))
     result["infrastructure_fault"] = bool(stop_reason in (
-        "collector_error", "relay_error", "renderer_exited", "qemu_exited") or
+        "collector_error", "relay_error", "renderer_exited", "qemu_exited", "startup_timeout") or
         result["relay"].get("errors") or
         result["relay"].get("renderer_exit_code") not in (0, None))
     result["elapsed_total_seconds"] = time.monotonic() - started

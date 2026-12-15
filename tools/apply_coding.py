@@ -22,9 +22,9 @@ sys.path.insert(0, str(ROOT / 'work/startup-analysis'))
 from inspect_nbt_ifs import find_imagefs
 from repack_nbt_ifs import repack
 from startup_screen import NCD, read_ncd
+from nbt_toolchain import zig_path
 
 PROVIDER = ROOT / 'work/graphics-port/syset-native/offline-provider/offline_syset_provider.c'
-ZIG = ROOT / 'work/graphics-port/toolchain/zig-x86_64-windows-0.15.2/zig.exe'
 BUILD = ROOT / 'outputs/coding-build'
 LIBRARY = 'boot/lib/libnbt_offline_syset.so'
 DEFAULT_IFS = ROOT / 'work/bridge-v2/ifs/walthread_keyboard_dma_v2_prio.ifs'
@@ -75,7 +75,7 @@ def build_provider(stream, version, source_hash, directory):
     header.append('};')
     (directory / 'coding_payload.h').write_text('\n'.join(header) + '\n', encoding='ascii')
     library = directory / 'libnbt_offline_syset.so'
-    subprocess.run([str(ZIG), 'cc', '-target', 'x86-linux-gnu', '-mcpu=pentium4', '-mstackrealign', '-fPIC',
+    subprocess.run([zig_path(), 'cc', '-target', 'x86-linux-gnu', '-mcpu=pentium4', '-mstackrealign', '-fPIC',
                     '-ffreestanding', '-fno-builtin', '-fno-stack-protector', '-nostdlib', '-O2', '-shared',
                     '-Wl,--hash-style=sysv', '-Wl,-z,norelro', '-Wl,-soname,libnbt_offline_syset.so',
                     '-I', str(directory), str(PROVIDER), '-o', str(library)],
