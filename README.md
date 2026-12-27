@@ -104,7 +104,9 @@ Without the optional files, the emulator starts without the startup screen. The 
    git lfs pull
    ```
 
-   Git LFS downloads large files, including the boot image. GitHub's **Download ZIP** can contain pointer files in place of these downloads.
+   Git LFS downloads about 0.7 GB, including the boot image. Do not use GitHub's **Download ZIP**: it contains small pointer files in place of these downloads, and the emulator cannot start from them.
+
+   Caches and old build outputs are skipped (see `.lfsconfig`); the emulator recreates the ones it needs.
 
 5. Double-click `RUN_NBT.cmd` in the `BMW-NBT-Emulator` folder and choose **Start BMW emulator**. The launcher installs Pillow on first start if it is missing. To install it manually, run `py -3 -m pip install -r requirements.txt` from the project folder.
 

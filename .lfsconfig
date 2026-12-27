@@ -1,0 +1,5 @@
+# Only the images needed to run are downloaded by default (about 0.7 GB instead of 11 GB).
+# Everything excluded here is a cache or a build output that the emulator recreates itself.
+# Download one anyway with: git lfs pull --include="<path>" --exclude=""
+[lfs]
+	fetchexclude = work/graphics-port/hmi-runner/boot-cache/*,outputs/coding-build/*,outputs/native-integration/**,work/bridge-v2/ifs/walthread_keyboard_dma_v2.ifs,work/graphics-port/toolchain/compiler/zig.exe,work/graphics-port/toolchain/fast-extract/**,work/graphics-port/toolchain/zig-0.15.2.zip

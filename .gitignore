@@ -8,3 +8,7 @@
 *.log
 __pycache__/
 *.pyc
+
+# Recreated by the emulator on each machine; never commit these (about 262 MB each)
+work/graphics-port/hmi-runner/boot-cache/
+outputs/coding-build/

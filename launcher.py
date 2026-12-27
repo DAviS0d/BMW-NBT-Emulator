@@ -17,8 +17,9 @@ import webbrowser
 
 ROOT = Path(__file__).resolve().parent
 RUNNER = ROOT / 'work/graphics-port/hmi-runner'
-sys.path.insert(0, str(RUNNER))
+sys.path[:0] = [str(RUNNER), str(ROOT / 'tools')]
 import webui
+from lfs_pointer import is_downloaded
 
 REQUIREMENTS = ROOT / 'requirements.txt'
 # Runs in the viewer's interpreter, which can differ from the launcher's own.
@@ -91,7 +92,8 @@ class Launcher:
         card.pack(fill='x', padx=28, pady=20)
         tk.Label(card, textvariable=self.state, bg='#142131', fg='#eef4ff', font=('Segoe UI', 17)).pack(anchor='w')
         tk.Label(card, textvariable=self.detail, bg='#142131', fg='#9eb2c9', font=('Segoe UI', 10)).pack(anchor='w', pady=(5, 0))
-        self.native_profile = tk.BooleanVar(value=(ROOT / 'work/bridge-v2/ifs/walthread_keyboard_dma_v2_native.ifs').exists())
+        self.native_profile = tk.BooleanVar(value=is_downloaded(
+            ROOT / 'work/bridge-v2/ifs/walthread_keyboard_dma_v2_native.ifs'))
         tk.Checkbutton(card, text='Enable integrated phone, sport and navigation features',
                        variable=self.native_profile, bg='#142131', fg='#eef4ff',
                        selectcolor='#142131', activebackground='#142131',

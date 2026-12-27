@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 sys.path.insert(0, str(ROOT / 'work/startup-analysis'))
 from inspect_nbt_ifs import find_imagefs
+from lfs_pointer import is_downloaded
 from repack_nbt_ifs import repack
 from startup_screen import NCD, read_ncd
 
@@ -101,8 +102,9 @@ def coded_ifs(source=DEFAULT_IFS, ncd=NCD, on_rebuild=None):
                 'provider': hashlib.sha256(PROVIDER.read_bytes()).hexdigest(), 'version': 1}
     key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:16]
     output = BUILD / f'{source.stem}_coding_{key}.ifs'
-    if output.exists():
+    if is_downloaded(output):
         return output, 'cached'
+    output.unlink(missing_ok=True)  # a Git LFS pointer: build the real image
     if on_rebuild:
         on_rebuild()
     directory = BUILD / ('build-' + key)

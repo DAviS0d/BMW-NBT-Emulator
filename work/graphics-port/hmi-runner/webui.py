@@ -14,6 +14,8 @@ from pathlib import Path
 from vehicle_sim import VehicleSimulator
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parents[2] / 'tools'))
+from lfs_pointer import is_downloaded
 ACTIONS = {'up', 'down', 'select', 'back', 'menu', 'option', 'tilt_left',
            'tilt_right', 'tilt_up', 'tilt_down', 'radio', 'media', 'nav', 'tel', 'stop'}
 LOCK = threading.Lock()
@@ -78,7 +80,7 @@ def start():
             return
         python = viewer_python().with_name('pythonw.exe')
         native = HERE.parents[1] / 'bridge-v2/ifs/walthread_keyboard_dma_v2_native.ifs'
-        arguments = ['--native'] if native.exists() else []
+        arguments = ['--native'] if is_downloaded(native) else []
         subprocess.Popen([str(python), str(HERE / 'viewer.py'), *arguments], cwd=HERE,
                          creationflags=subprocess.CREATE_NO_WINDOW)
         STARTED = time.monotonic()

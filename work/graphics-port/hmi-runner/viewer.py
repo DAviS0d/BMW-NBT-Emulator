@@ -56,6 +56,8 @@ DEFAULT_PROFILE_FILES = (
 STARTUP_SCREEN = WORKSPACE / "work/startup-analysis"
 # tools/apply_coding.py: delivers the user's CAFD (coding/*.ncd) to the firmware.
 TOOLS = WORKSPACE / "tools"
+sys.path.insert(0, str(TOOLS))
+from lfs_pointer import is_downloaded, is_pointer
 STARTUP_FRAME_MS = 40
 VIEWER_ACTIONS = ("up", "down", "select", "back", "menu", "option", "tilt_left", "tilt_right",
                   "tilt_up", "tilt_down", "radio", "media", "nav", "tel")
@@ -839,7 +841,7 @@ def main():
     parser.add_argument('--original', action='store_true', help='Use the original profile without integrated features')
     args = parser.parse_args()
     if not any((args.original,args.software,args.previous,args.fast,args.legacy,args.native)):
-        args.native = NATIVE_IFS.exists()
+        args.native = is_downloaded(NATIVE_IFS)
     # Hold the launch guard only while this viewer owns an active VM.
     # Diagnostic smoke runs remain independently runnable.
     instance = None
@@ -858,13 +860,18 @@ def main():
     if sum(map(bool, (args.original,args.software, args.previous, args.fast, args.legacy, args.native))) > 1:
         parser.error("choose at most one of --software, --previous, --fast, --legacy")
     if not any((args.software, args.previous, args.fast, args.legacy)):
-        missing = [p for p in DEFAULT_PROFILE_FILES if not (p.is_dir() and any(p.iterdir()) if p.suffix == ""
-                                                             else p.is_file())]
+        required = DEFAULT_PROFILE_FILES + ((NATIVE_IFS,) if args.native else ())
+        missing = [p for p in required if not (p.is_dir() and any(p.iterdir()) if p.suffix == ""
+                                               else is_downloaded(p))]
         if missing:
             # RUN_NBT.cmd starts the viewer without a console: report in a window too.
             text = ("Required default profile files are missing (firmware or tools):\n\n" +
                     "\n".join(str(p.relative_to(WORKSPACE)) for p in missing) +
                     "\n\nSee the Firmware section in README.md.")
+            if any(map(is_pointer, missing)):
+                text += ("\n\nSome of these are Git LFS pointers: the real files were not downloaded. "
+                         "GitHub's \"Download ZIP\" does not include them. Clone the project with git, "
+                         "then run in its folder:\n\ngit lfs install\ngit lfs pull")
             print(text, file=sys.stderr)
             try:
                 from tkinter import messagebox
