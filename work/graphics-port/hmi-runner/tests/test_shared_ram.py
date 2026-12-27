@@ -68,6 +68,21 @@ class SharedRamTests(unittest.TestCase):
             self.ram.close()
         self.ram.path.unlink()
 
+    def test_ram_mapping_accepts_btrfs_device_with_matching_path(self):
+        info = self.ram.identity
+        path = str(self.ram.path)
+        base = 0x7F0000000000
+        region = f"{base:x}-{base + RAM_BYTES:x}"
+        line = f"{region} rw-s 00000000 00:1e {info.st_ino} {path}"
+        self.assertTrue(SharedGuestRam._mapping_matches(line, base, info, self.ram.path))
+        wrong = f"{region} rw-s 00000000 00:1e {info.st_ino + 1} {path}"
+        self.assertFalse(SharedGuestRam._mapping_matches(wrong, base, info, self.ram.path))
+        other_path = f"{region} rw-s 00000000 00:1e {info.st_ino} /other/guest.ram"
+        self.assertFalse(SharedGuestRam._mapping_matches(other_path, base, info, self.ram.path))
+        escaped = f"{region} rw-s 00000000 00:1e {info.st_ino} {path.replace(' ', chr(92) + '040')}"
+        if ' ' in path:
+            self.assertTrue(SharedGuestRam._mapping_matches(escaped, base, info, self.ram.path))
+
     def test_linux_mailbox_changes_only_telemetry_fields(self):
         sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "native-controls"))
         from native_mailbox import NativeMailbox

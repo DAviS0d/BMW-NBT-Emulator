@@ -2,6 +2,7 @@
 import mmap
 import os
 from pathlib import Path
+import re
 import stat
 
 from runtime_platform import process_identity
@@ -24,6 +25,29 @@ class SharedGuestRam:
             os.close(self.fd)
             self.path.unlink()
             raise
+
+    @staticmethod
+    def _unescape_maps_path(value):
+        return re.sub(r"\\([0-7]{3})", lambda match: chr(int(match.group(1), 8)), value)
+
+    @classmethod
+    def _mapping_matches(cls, line, host_address, identity, path):
+        fields = line.split(maxsplit=5)
+        if len(fields) < 5:
+            return False
+        try:
+            start, end = (int(value, 16) for value in fields[0].split("-"))
+            major, minor = (int(value, 16) for value in fields[3].split(":"))
+            inode = int(fields[4])
+        except ValueError:
+            return False
+        mapped_path = cls._unescape_maps_path(fields[5].strip()) if len(fields) > 5 else ""
+        # btrfs reports a different device in /proc/pid/maps than stat(2).
+        same_file = (inode == identity.st_ino
+                     and (os.makedev(major, minor) == identity.st_dev
+                          or mapped_path == str(path)))
+        return (start == host_address and end - start == RAM_BYTES
+                and fields[1] == "rw-s" and int(fields[2], 16) == 0 and same_file)
 
     def qemu_arguments(self):
         path = str(self.path).replace(",", ",,")
@@ -48,17 +72,8 @@ class SharedGuestRam:
         if not match or int(match[1], 16) != 0 or int(match[2], 16) != RAM_BYTES:
             raise RuntimeError("Unsupported QEMU shared RAM layout: " + layout)
         host_address = int(match[4], 16)
-        mapped = False
-        for line in Path(f"/proc/{pid}/maps").read_text().splitlines():
-            fields = line.split(maxsplit=5)
-            start, end = (int(value, 16) for value in fields[0].split("-"))
-            major, minor = (int(value, 16) for value in fields[3].split(":"))
-            if (start == host_address and end - start == RAM_BYTES
-                    and fields[1] == "rw-s" and int(fields[2], 16) == 0
-                    and int(fields[4]) == self.identity.st_ino
-                    and os.makedev(major, minor) == self.identity.st_dev):
-                mapped = True
-                break
+        mapped = any(self._mapping_matches(line, host_address, self.identity, self.path)
+                     for line in Path(f"/proc/{pid}/maps").read_text().splitlines())
         if not mapped:
             raise RuntimeError("QEMU RAM is not the expected zero-offset shared file mapping")
         start = process_identity(pid)
