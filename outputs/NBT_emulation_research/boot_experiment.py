@@ -142,6 +142,23 @@ def make_envelope(source, output, provide_memory=False, memory_layout="legacy",
         argument_offset = image.index(option) + 3
         code.extend(b"\xc6\x05" + struct.pack("<I", physical + argument_offset)
                     + str(startup_max_cpus).encode("ascii"))
+        if startup_max_cpus > 1:
+            # Second CPU under QEMU/WHPX, patched in guest memory only (the source
+            # IFS stays unchanged):
+            # 1) the AP routine sets IA32_MISC_ENABLE fast-strings (MSR 0x1A0). WHPX
+            #    exposes an AMD-like vCPU without that MSR, so rdmsr/wrmsr fault: skip.
+            # 2) apic_local_intr.c asserts LINT0/LINT1 masked on the AP with byte reads
+            #    at APIC offsets 0x352/0x362. QEMU returns the wrong byte for these
+            #    partial reads although both are masked ("info lapic"): skip the checks.
+            for address, original, patched in ((0x203288, b"\x0f\x32", b"\x66\x90"),
+                                               (0x20329D, b"\x0f\x30", b"\x66\x90"),
+                                               (0x20083C, b"\x74\x32", b"\x90\x90"),
+                                               (0x200845, b"\x75", b"\xeb")):
+                at = address - physical
+                if image[at:at + len(original)] != original:
+                    raise ValueError("Unexpected startup bytes for the SMP adapter at " + hex(address))
+                for index, value in enumerate(patched):
+                    code.extend(b"\xc6\x05" + struct.pack("<I", address + index) + bytes([value]))
     if provide_memory:
         # startup_info_mem entries in startup_header.info, supplied by an IPL.
         # Reserve the conventional PC BIOS/video hole between 0x9f000 and 1 MiB.

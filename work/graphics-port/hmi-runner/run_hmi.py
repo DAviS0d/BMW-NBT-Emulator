@@ -226,6 +226,11 @@ def frame_details(ppm):
     return details
 
 
+def guest_cpus():
+    """QNX -P and QEMU -smp. The original firmware boots with -P2."""
+    return 2 if os.environ.get('NBT_CPUS') == '2' else 1
+
+
 def prepare_boot_image(boot, source, output, apic_hz):
     """Reuse an identical validated envelope without rewriting 250 MiB per launch."""
     started = time.monotonic()
@@ -236,7 +241,7 @@ def prepare_boot_image(boot, source, output, apic_hz):
     # Include original firmware, loader implementation, reference and all options.
     identity = {'source': digest(source), 'loader': digest(Path(boot.__file__)),
                 'reference': digest(reference), 'apic_hz': apic_hz,
-                'memory_layout': 'nbt-map', 'startup_max_cpus': 1, 'version': 1}
+                'memory_layout': 'nbt-map', 'startup_max_cpus': guest_cpus(), 'version': 1}
     key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
     cache = HERE / 'boot-cache'
     cache.mkdir(exist_ok=True)
@@ -250,7 +255,7 @@ def prepare_boot_image(boot, source, output, apic_hz):
         temporary = cache / (key + '.' + uuid.uuid4().hex + '.tmp')
         try:
             image = boot.make_envelope(source, temporary, provide_memory=True,
-                                      memory_layout='nbt-map', startup_max_cpus=1,
+                                      memory_layout='nbt-map', startup_max_cpus=guest_cpus(),
                                       qemu_clock_adapter=True, qemu_apic_hz=apic_hz)
             saved = {'identity': identity, 'image': image, 'sha256': digest(temporary)}
             temporary.replace(image_path)
@@ -272,7 +277,7 @@ def run(source, seconds=30, transport="virtio", input_port=None, synchronize_clo
         instruction_counting=True, stop_event=None, on_ready=None, capture_protocol=True,
         retain_boot_image=True, idle_sleep=False, virtio_port=0, input_virtio=False, icount_shift=6,
         keyboard_hal=False, accelerator="tcg", direct_renderer=False, block_publication=False,
-        dma_transport=False, renderer_path=None):
+        dma_transport=False, renderer_path=None, renderer_env=None):
     if transport not in ("virtio", "uart") or not 1 <= seconds <= 43200:
         raise ValueError("Require seconds 1..43200 and transport virtio|uart")
     if input_port is not None and (transport != 'virtio' or not 0 <= input_port <= 65535):
@@ -324,7 +329,7 @@ def run(source, seconds=30, transport="virtio", input_port=None, synchronize_clo
         monitor_port = reserve.getsockname()[1]
     accel_options = 'whpx,kernel-irqchip=on' if accelerator == 'whpx' else 'tcg,thread=single'
     command = [str(qemu_program), "-machine", "pc", "-accel", accel_options, "-cpu", "qemu32",
-               "-m", "512M", "-smp", "1", "-icount",
+               "-m", "512M", "-smp", str(guest_cpus()), "-icount",
                (f"shift={icount_shift},align=on,sleep=on" if synchronize_clock else
                 f"shift={icount_shift},sleep=on" if idle_sleep else f"shift={icount_shift},sleep=off"),
                "-kernel", str(envelope), "-display", "none",
@@ -357,6 +362,8 @@ def run(source, seconds=30, transport="virtio", input_port=None, synchronize_clo
                             "MHI2_GL_FRAME": folder / "frame.ppm"}
     if dma_transport:
         renderer_environment['GLHOST_DMA_CONFIG'] = folder/'dma-config.txt'
+    if renderer_env:
+        renderer_environment.update(renderer_env)
     bridge = bridge_type(port, renderer, dll_dir=dll_dir,
                                   log_dir=folder / "relay", capture=capture_protocol,
                                   extra_env=renderer_environment)

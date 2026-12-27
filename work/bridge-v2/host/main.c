@@ -3,14 +3,18 @@
  */
 #include "glh.h"
 #include <stdio.h>
+#ifdef _WIN32
 #include <io.h>
+#endif
 #include <fcntl.h>
 
 int main(void)
 {
     glh_log_init();
+#ifdef _WIN32
     _setmode(_fileno(stdin), _O_BINARY);
     _setmode(_fileno(stdout), _O_BINARY);
+#endif
 
     glh_channel *ch = NULL;
     int rc = glh_channel_open(&ch);

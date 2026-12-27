@@ -16,6 +16,8 @@ import time
 import traceback
 import socket
 import io
+import os
+import ctypes
 from datetime import datetime, timezone
 from pathlib import Path
 import tkinter as tk
@@ -59,6 +61,11 @@ TOOLS = WORKSPACE / "tools"
 sys.path.insert(0, str(TOOLS))
 from lfs_pointer import is_downloaded, is_pointer
 STARTUP_FRAME_MS = 40
+# The v2 renderer draws frames itself into a child window of the display area
+# (MHI2_GL_WINDOW, work/bridge-v2/host/present.c); frame.ppm then only feeds
+# status and proofs. NBT_TK_DISPLAY=1 keeps the previous file -> Tk display.
+NATIVE_DISPLAY_CLASS = "NbtNativeDisplay"
+SWP_NOZORDER, SWP_NOACTIVATE, SWP_SHOWWINDOW, SWP_HIDEWINDOW, SWP_ASYNCWINDOWPOS = 0x4, 0x10, 0x40, 0x80, 0x4000
 VIEWER_ACTIONS = ("up", "down", "select", "back", "menu", "option", "tilt_left", "tilt_right",
                   "tilt_up", "tilt_down", "radio", "media", "nav", "tel")
 
@@ -113,7 +120,18 @@ class LiveViewer:
         self.display_photo = None
         self.fast_photo = None
         self.last_payload = None
+        self.fps_window_start = time.monotonic()
+        self.fps_frames = 0
+        self.fps_draw_seconds = 0.0
+        self.fps = self.draw_ms = self.fps_peak = 0.0
+        self.draw_path = "-"
+        self.frame_size = None
         self.frame_loads = 0
+        self.native_parent = None
+        self.native_hwnd = None
+        self.native_state = None
+        self.native_shown = False
+        self.user32 = None
         self.started = time.monotonic()
         self.proof_directory = HERE / "viewer-runs" / f"viewer-{time.time_ns()}"
         self.proof_directory.mkdir(parents=True)
@@ -159,6 +177,7 @@ class LiveViewer:
                          height=self.max_frame_height)
         frame.pack(fill="both", expand=True, padx=14)
         frame.pack_propagate(False)
+        self.display_frame = frame
         self.image_label = tk.Label(frame, text="Starting QNX and the original interface…",
                                     background="black", foreground="#b8b8b8", font=("Segoe UI", 11))
         self.image_label.place(relx=.5, rely=.5, anchor="center")
@@ -204,6 +223,22 @@ class LiveViewer:
         root.bind("<MouseWheel>", self._wheel)
         self.image_label.bind("<Button-1>", self._click)
         self._event("window_created")
+        if (sys.platform == "win32" and self.renderer_path == DEFAULT_RENDERER and
+                os.environ.get("NBT_TK_DISPLAY") != "1"):
+            try:
+                user32 = ctypes.WinDLL("user32", use_last_error=True)
+                user32.FindWindowExW.restype = ctypes.c_void_p
+                user32.FindWindowExW.argtypes = (ctypes.c_void_p, ctypes.c_void_p,
+                                                 ctypes.c_wchar_p, ctypes.c_wchar_p)
+                user32.SetWindowPos.argtypes = (ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int,
+                                                ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_uint)
+                user32.IsWindow.argtypes = (ctypes.c_void_p,)
+                root.update_idletasks()
+                self.native_parent = frame.winfo_id()
+                self.user32 = user32
+            except (OSError, AttributeError, tk.TclError):
+                self.native_parent = None
+        self.proof["native_display_requested"] = self.native_parent is not None
         self.worker = threading.Thread(target=self._run_vm, name="original-nbt-vm", daemon=False)
         self.worker.start()
         root.after(self.poll_ms, self._poll)
@@ -222,6 +257,7 @@ class LiveViewer:
             import run_hmi
             sys.path.insert(0, str(NATIVE_CONTROLS))
             from session import NativeInputSession
+            from kombi import KombiPeripheral
             def ready(info):
                 self.messages.put(("ready", info))
                 if not self.stop_event.is_set():
@@ -230,6 +266,8 @@ class LiveViewer:
                         on_event=lambda event: self.messages.put(("controller", event)),
                         rotary_version=1,
                         native_extension=self.native_extensions,
+                        # Emulated F-series MOST cluster: units, language (and clock).
+                        extra_peripherals=(KombiPeripheral(info['run_directory']),),
                         button_hold_seconds=.020 if self.dma_transport else .075,
                         button_release_gap_seconds=0 if self.dma_transport else .075)
                     self.controller.start()
@@ -248,7 +286,8 @@ class LiveViewer:
                 direct_renderer=not self.software,
                 block_publication=not self.software,
                 dma_transport=self.dma_transport,
-                renderer_path=self.renderer_path)
+                renderer_path=self.renderer_path,
+                renderer_env={"MHI2_GL_WINDOW": str(self.native_parent)} if self.native_parent else None)
         except BaseException as error:
             detail = traceback.format_exc()
             (self.proof_directory / "worker-error.txt").write_text(detail, encoding="utf-8")
@@ -685,6 +724,10 @@ class LiveViewer:
             if stamp == self.last_frame_stamp:
                 return
             payload = path.read_bytes()
+            if self.native_shown:
+                # The renderer draws every frame itself; the file is only a slow status copy.
+                self.last_frame_stamp, self.last_payload = stamp, payload
+                return
             header = re.match(rb"P6\s+(\d+)\s+(\d+)\s+255[ \t]*\r?\n", payload[:128])
             if not header:
                 return
@@ -697,9 +740,11 @@ class LiveViewer:
                     return
                 self.startup_active = False
                 self._event("startup_screen_replaced_by_hmi")
+            draw_started = time.perf_counter()
             divisor = max(1, math.ceil(width / self.max_frame_width),
                           math.ceil(height / self.max_frame_height))
             displayed = self._fast_frame(payload, header.end(), width, height) if divisor == 1 else None
+            self.draw_path = "Pillow" if displayed is not None else "Tk"
             if displayed is not None:
                 photo = displayed
             else:
@@ -714,6 +759,9 @@ class LiveViewer:
                 self.image_label.configure(image=displayed, text="")
             self.display_photo = displayed
             self.root.update_idletasks()
+            self.fps_frames += 1
+            self.fps_draw_seconds += time.perf_counter() - draw_started
+            self.frame_size = (width, height)
             self.last_frame_stamp = stamp
             self.frame_loads += 1
             self.last_payload = payload
@@ -732,12 +780,92 @@ class LiveViewer:
                 self._event("actual_frame_displayed", dimensions=[width, height],
                             display_dimensions=[displayed.width(), displayed.height()])
                 self._write_verification()
-            if not self.stop_event.is_set() and not self.worker_finished:
-                self.status.set(f"Live · original frame {width} × {height} · Stop or close the window to stop.")
+            self._show_live_status()
         except (OSError, ValueError, tk.TclError):
             # A renderer replaces its current frame atomically. Keep the last
             # valid image if file replacement or decoding overlaps this poll.
             return
+
+    def _sync_native_display(self):
+        """Show the renderer's own window over the display area when the HMI is on screen."""
+        if not self.native_parent or self.run_directory is None:
+            return
+        user32 = self.user32
+        if self.native_hwnd and not user32.IsWindow(self.native_hwnd):
+            self.native_hwnd, self.native_state, self.native_shown = None, None, False
+        if not self.native_hwnd:
+            self.native_hwnd = user32.FindWindowExW(self.native_parent, None, NATIVE_DISPLAY_CLASS, None)
+            if not self.native_hwnd:
+                return
+            self._event("native_display_window_found")
+        want = bool(self.first_frame_time is not None and not self.startup_active and
+                    not self.active_extension and not self.stop_event.is_set())
+        try:
+            area_w, area_h = self.display_frame.winfo_width(), self.display_frame.winfo_height()
+        except tk.TclError:
+            return
+        width, height = self.frame_size or (1280, 480)
+        scale = min(1.0, area_w / width, area_h / height) if area_w > 1 and area_h > 1 else 1.0
+        w, h = max(1, round(width * scale)), max(1, round(height * scale))
+        state = (want, (area_w - w) // 2, (area_h - h) // 2, w, h)
+        if state == self.native_state:
+            return
+        # Above the Tk label (HWND_TOP); the label is also unmapped so it cannot paint over it.
+        flags = SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS | (SWP_SHOWWINDOW if want else SWP_HIDEWINDOW)
+        user32.SetWindowPos(self.native_hwnd, None, state[1], state[2], w, h, flags)
+        self.native_state = state
+        if want != self.native_shown:
+            self.native_shown = want
+            if want:
+                self.image_label.place_forget()
+            else:
+                self.image_label.place(relx=.5, rely=.5, anchor="center")
+            self.draw_path = "native" if want else self.draw_path
+            self.proof["native_display_shown"] = want
+            self._event("native_display_shown" if want else "native_display_hidden")
+
+    def _native_stats(self):
+        """Renderer-side frame rate (frame.ppm.stats, written once a second by present mode)."""
+        try:
+            text = (self.run_directory / "frame.ppm.stats").read_text(encoding="ascii")
+            values = dict(item.split("=", 1) for item in text.split())
+            return float(values["fps"]), float(values["present_ms"])
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+
+    def _update_fps(self):
+        """Once a second: displayed frames per second and mean draw time per frame."""
+        now = time.monotonic()
+        elapsed = now - self.fps_window_start
+        if elapsed < 1.0:
+            return
+        stats = self._native_stats() if self.native_shown else None
+        if stats is not None:
+            self.fps, self.draw_ms = stats
+            self.draw_path = "native"
+            if self.fps:
+                self.fps_peak = max(self.fps_peak, self.fps)
+                self.proof.update(fps_peak=round(self.fps_peak, 1), last_fps=round(self.fps, 1),
+                                  last_draw_ms=round(self.draw_ms, 2), draw_path=self.draw_path)
+            self.fps_window_start, self.fps_frames, self.fps_draw_seconds = now, 0, 0.0
+            self._show_live_status()
+            return
+        self.fps = self.fps_frames / elapsed
+        self.draw_ms = self.fps_draw_seconds * 1000 / self.fps_frames if self.fps_frames else 0.0
+        if self.fps_frames:
+            self.fps_peak = max(self.fps_peak, self.fps)
+            self.proof.update(fps_peak=round(self.fps_peak, 1), last_fps=round(self.fps, 1),
+                              last_draw_ms=round(self.draw_ms, 2), draw_path=self.draw_path)
+        self.fps_window_start, self.fps_frames, self.fps_draw_seconds = now, 0, 0.0
+        self._show_live_status()
+
+    def _show_live_status(self):
+        if self.frame_size is None or self.active_extension or self.stop_event.is_set() or self.worker_finished:
+            return
+        width, height = self.frame_size
+        rate = f"{self.fps:.0f} fps" if self.fps >= 0.5 else "static screen"
+        self.status.set(f"Live · {width} × {height} · {rate} · draw {self.draw_ms:.1f} ms ({self.draw_path})"
+                        f" · peak {self.fps_peak:.0f} fps · Stop or close the window to stop.")
 
     def _fast_frame(self, payload, offset, width, height):
         """Pillow blits raw RGB about 3x faster than Tk's PPM decoder; None means use Tk."""
@@ -807,6 +935,8 @@ class LiveViewer:
         self._poll_messages()
         self._load_extension_frame()
         self._load_actual_frame()
+        self._sync_native_display()
+        self._update_fps()
         if self.worker_finished and not self.worker.is_alive():
             instance = getattr(self, '_instance_socket', None)
             if instance is not None:

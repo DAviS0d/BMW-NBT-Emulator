@@ -102,6 +102,7 @@ class NativeInputSession:
             event('input_transport_connected')
             stream = MtpStream()
             advertised = False
+            early_advertised = False
             last_probe = 0
             last_monitor_publish = 0
             last_serial = ''
@@ -130,6 +131,15 @@ class NativeInputSession:
                             discover_target(int(match.group(1), 16), 'diagnostic_log_fallback')
                     transport_ready = ('NBT_MTP_VIRTIO_BIDIRECTIONAL_READY' in last_serial if self.fast_transport
                                        else 'READY_MIN7_MAX4096' in last_serial)
+                if transport_ready and not early_advertised:
+                    # Devices that exist before the head unit boots (e.g. the cluster)
+                    # register as soon as the transport is up, like on a real network.
+                    early_advertised = True
+                    for peripheral in self.extra_peripherals:
+                        if getattr(peripheral, 'early_registration', False):
+                            for packet in peripheral.register_frames():
+                                send(packet, 'advertise_early_device')
+                                self.stop_event.wait(.1)
                 if self.peripheral is not None and not advertised and transport_ready:
                     renderer = self.folder / 'relay/renderer-stderr.log'
                     if renderer.exists() and 'frames swapped' in renderer.read_text(errors='replace'):
@@ -137,7 +147,8 @@ class NativeInputSession:
                         if self.keyboard_hal:
                             registrations = registrations[-1:]
                         for peripheral in self.extra_peripherals:
-                            registrations += peripheral.register_frames()
+                            if not getattr(peripheral, 'early_registration', False):
+                                registrations += peripheral.register_frames()
                         for packet in registrations:
                             send(packet, 'advertise_native_device')
                             self.stop_event.wait(.1)
@@ -218,6 +229,11 @@ class NativeInputSession:
                     for reply in replies:
                         send(reply, 'native_property_response')
 
+                if self.peripheral is not None:
+                    for peripheral in self.extra_peripherals:
+                        tick = getattr(peripheral, 'periodic', None)
+                        for packet in (tick(self.peripheral.target) if tick else ()):
+                            send(packet, 'peripheral_periodic')
                 if self.native_extension and self.ready and transport_ready and now - last_sports_send >= .1:
                     state_path = Path(__file__).resolve().parents[1] / 'hmi-runner/vehicle-state.json'
                     try:

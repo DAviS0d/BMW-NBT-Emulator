@@ -1,0 +1,11 @@
+lzokay-2.1.0.dist-info/INSTALLER,sha256=zuuue4knoyJ-UwPPXg8fezS7VCrXJQrAP7zeNuwvFQg,4
+lzokay-2.1.0.dist-info/METADATA,sha256=ucScM4kRN3cTDWb0FVnENmJbCx5ADTXXcYRnqK9Y5Jg,2377
+lzokay-2.1.0.dist-info/RECORD,,
+lzokay-2.1.0.dist-info/REQUESTED,sha256=47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU,0
+lzokay-2.1.0.dist-info/WHEEL,sha256=4EDp_7DiFfWl1yYv5M4wSosAn5L_xgD1dyrQxQxfCx8,95
+lzokay-2.1.0.dist-info/licenses/LICENSE,sha256=K6-PijTSOn1SXXfS-jbJGheErhaaqnOFwVjnKwrjTmw,1086
+lzokay/__init__.py,sha256=EbDQ1I8Ilpc1gzOb_oi6CCm2NLzKlcc-8ioKt0XHBUk,107
+lzokay/__init__.pyi,sha256=1qr5sY_zxTaQ3KUx8bjYkx_Q9nY3m2XHSJiZnfMhv6E,1561
+lzokay/__pycache__/__init__.cpython-314.pyc,,
+lzokay/lzokay.pyd,sha256=uQJGCjb5ZuZ1aFpNLNV-PUss871rG_1Qwi8mg0tDJGI,229376
+lzokay/py.typed,sha256=47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU,0

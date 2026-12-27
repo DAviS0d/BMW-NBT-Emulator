@@ -54,7 +54,7 @@ def main():
     library=work/'libnbtnative.so'
     flags=[x.replace('soname,libnbtgl.so','soname,libnbtnative.so') for x in build.GUEST_FLAGS]
     subprocess.run([build.ZIG,'cc',*flags,'-DNBT_EXPERIMENTAL_NATIVE=1','-DNBT_STANDALONE_NATIVE=1','-o',str(library),
-                    *[str(BRIDGE/'guest'/name) for name in ('rt.c','native_patch.c','native_sports.c','native_devices.c','native_menu.c','native_addon.c')]],check=True)
+                    *[str(BRIDGE/'guest'/name) for name in ('rt.c','native_patch.c','native_sports.c','native_devices.c','native_menu.c','native_addon.c','native_clock.c')]],check=True)
     data=source.read_bytes()
     inventory=find_imagefs(data)
     def get(path):
