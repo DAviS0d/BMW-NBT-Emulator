@@ -49,7 +49,7 @@ toolchain/library installation. Set both EGL variables when bypassing pkg-config
 Supply the authorized firmware image, original reference `appimage.ifs`, and
 firmware-derived GLSL cache at the paths in the README's Firmware table.
 Source files and Git LFS pointer files are not replacements for these assets.
-This private source tree does not bundle them.
+`git lfs pull` downloads the ones this repository provides.
 
 The original menu does not require rebuilding guest code. To build the optional
 integrated image, or apply changed CAFD coding, install native Zig **0.15.2** on
@@ -142,4 +142,4 @@ python tools/test_clock_adapter.py -q
 
 Renderer E2E checks require an available EGL display. Guest/firmware and desktop
 integration checks have their separate asset requirements. Docker and ARM64
-packaging are deferred.
+desktop packaging are deferred; for the Raspberry Pi see [its guide](RASPBERRY_PI.md).

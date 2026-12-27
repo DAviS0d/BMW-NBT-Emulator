@@ -4,6 +4,14 @@
 
 An independent project bringing the original BMW NBT iDrive experience to Windows and Linux.
 
+## Preview 
+
+A preview of the BMW NBT Emulator interface.
+
+![Original main menu running in the emulator](docs/screenshots/meniu-principal.png)
+
+![M startup animation (EVA), chosen from the vehicle coding](docs/screenshots/pornire-m.png)
+
 ## About
 
 BMW NBT Emulator runs the original BMW NBT infotainment experience on Windows and Linux personal computers.
@@ -14,9 +22,6 @@ Our goal is to create an immersive and interactive BMW infotainment experience f
 
 Technically, the original firmware (`HU_NBT 003_009_004`, Intel side: QNX 6.5 x86 with the `HmiMain3D` interface) runs in QEMU. Its GLES graphics are forwarded through our bridge to ANGLE on Windows or native EGL/GLES on Linux. Both hosts share the viewer, controller protocol and integrated features.
 
-This private development tree contains tooling sources. Supply authorized firmware,
-shader resources and platform binary dependencies separately; they are not included
-in its source history.
 
 
 ## What works
@@ -62,13 +67,23 @@ Our long-term vision is to provide a flexible and realistic platform that combin
 | CPU emulation | WHPX or TCG | KVM or TCG |
 | Graphics | ANGLE / Direct3D 11 | System EGL/GLES 2+; Mesa/WSLg |
 | Python | Python 3 with Tkinter | Python 3 with Tkinter and a virtual environment |
-| Dependencies | Expected QEMU/ANGLE binary directories | Native QEMU, C compiler, EGL/GLES development packages |
+| Dependencies | QEMU 11.1.0 and ANGLE are included | Native QEMU, C compiler, EGL/GLES development packages |
 
 Use Python 3.12 or newer and install `requirements.txt` in the active environment.
 Linux does not automatically install packages or change system Python.
 Guest adapter and coding builds additionally need native Zig 0.15.2.
 See [Linux and WSL2 setup](docs/LINUX.md), [native integration](docs/NATIVE_INTEGRATION.md)
 and [third-party notices](NOTICE.md).
+
+### Raspberry Pi 4 (ARM64)
+
+The original NBT main menu and native keyboard navigation now also run on
+Raspberry Pi 4 ARM64, using QEMU TCG and the native Linux EGL/GLES renderer.
+The Pi port has its own desktop launcher and shares the Linux renderer. Cold boot on the tested Pi takes about
+100 seconds. See [Raspberry Pi setup and verified limits](docs/RASPBERRY_PI.md).
+Arduino connects by USB to the Pi. The DiyMore MCP2515 USB/SocketCAN adapter passed
+internal hardware loopback tests; the RXB1 workaround and remaining physical-bus
+limits are documented in the Pi guide. No external CAN device is connected yet.
 
 ## Firmware
 
@@ -138,7 +153,7 @@ python tools/check_runtime.py
 ```
 
 Use `--native` for integrated sport displays and OSM maps. Linux phone transports,
-Docker and ARM64 are outside this port's scope. Original audio and phone features
+Docker and ARM64 desktops are outside this port's scope (the Raspberry Pi has its own launcher). Original audio and phone features
 remain subject to the limitations above.
 
 ### Keys
