@@ -24,13 +24,11 @@ static void resolve_ntdll(void)
     }
 }
 #else
+#include <errno.h>
+#include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
-#include <fcntl.h>
 #include <unistd.h>
-#include <time.h>
-#include <limits.h>
-static void resolve_ntdll(void) {}
 #endif
 
 /* ------------------------------------------------------------------ guarded memory access (section 5.4) */
@@ -52,8 +50,18 @@ int glh_dma_mem_read(glh_dma *d, uint32_t off, void *dst, uint32_t n)
         return -GLH_EIO;
     }
 #else
-    if (!d->remote) return -GLH_EIO;
-    MemoryBarrier(); memcpy(dst, d->remote + off, n); MemoryBarrier();
+    uint8_t *out = dst;
+    while (n && off < DMA_OFF_TX_RING) {
+        uint32_t word = glh_dma_load_word(d->remote, off & ~3u);
+        uint32_t start = off & 3u;
+        uint32_t count = 4u - start;
+        if (count > n) count = n;
+        memcpy(out, (const uint8_t *)&word + start, count);
+        out += count;
+        off += count;
+        n -= count;
+    }
+    if (n) memcpy(out, d->remote + off, n);
 #endif
     return 0;
 }
@@ -81,8 +89,11 @@ int glh_dma_mem_write(glh_dma *d, uint32_t off, const void *src, uint32_t n)
         return -GLH_EIO;
     }
 #else
-    if (!d->remote) return -GLH_EIO;
-    MemoryBarrier(); memcpy(d->remote + off, src, n); MemoryBarrier();
+    /* The write whitelist permits only aligned 32-bit words in the header. */
+    if (off < DMA_OFF_TX_RING)
+        glh_dma_store_word(d->remote, off, rd_u32(src));
+    else
+        memcpy(d->remote + off, src, n);
 #endif
     return 0;
 }
@@ -105,19 +116,13 @@ static int publish_cursor(glh_dma *d, uint32_t off, uint32_t v)
     uint32_t c = ~v;
     int rc = glh_dma_mem_write(d, off, &v, 4);
     if (rc) return rc;
-    MemoryBarrier();
+    glh_barrier();
     rc = glh_dma_mem_write(d, off + 4, &c, 4);
-    MemoryBarrier();
+    glh_barrier();
     return rc;
 }
 
-static int cancelled(glh_dma *d) {
-#ifdef _WIN32
-    return d->cancel && *d->cancel != 0;
-#else
-    return d->cancel && __atomic_load_n(d->cancel, __ATOMIC_ACQUIRE) != 0;
-#endif
-}
+static int cancelled(glh_dma *d) { return d->cancel && *d->cancel != 0; }
 
 static int alloc_cache(glh_dma *d)
 {
@@ -134,16 +139,16 @@ static int adopt_cursors(glh_dma *d)
         int b = read_cursor(d, DMA_OFF_RX_HEAD, &h);
         if (a < 0 || b < 0) return -1;
         if (a == 1 && b == 1) { d->tx_tail = t; d->rx_head = h; return 0; }
-        YieldProcessor();
+        glh_spin();
     }
     return -1;
 }
 
-int glh_dma_open_local(glh_dma *d, uint8_t *region, volatile LONG *cancel)
+int glh_dma_open_local(glh_dma *d, uint8_t *region, volatile glh_flag *cancel)
 {
     memset(d, 0, sizeof *d);
-    resolve_ntdll();
 #ifdef _WIN32
+    resolve_ntdll();
     d->process = GetCurrentProcess();
     d->pid = GetCurrentProcessId();
 #else
@@ -226,7 +231,7 @@ long long glh_dma_write(glh_dma *d, const void *src, size_t n)
         if (chunk > n - done) chunk = (uint32_t)(n - done);
         rc = glh_dma_mem_write(d, DMA_OFF_RX_RING + pos, in + done, chunk);
         if (rc) { d->last_error = GLH_EIO; return done ? (long long)done : -1; }
-        MemoryBarrier();
+        glh_barrier();
         d->rx_head += chunk;
         if (publish_cursor(d, DMA_OFF_RX_HEAD, d->rx_head)) { d->last_error = GLH_EIO; return -1; }
         done += chunk;
@@ -247,11 +252,11 @@ void glh_dma_close(glh_dma *d)
     if (!d) return;
 #ifdef _WIN32
     if (d->own_handle && d->process) CloseHandle(d->process);
+    d->process = NULL;
 #else
-    if (d->mapping) munmap(d->mapping, d->mapping_size);
+    if (d->mapping) munmap(d->mapping, d->mapping_length);
     d->mapping = NULL;
 #endif
-    d->process = NULL;
     d->remote = NULL;
     free(d->cache);
     d->cache = NULL;
@@ -286,7 +291,7 @@ static int image_is_qemu(HANDLE h)
     return _wcsicmp(last, L"qemu-system-x86_64.exe") == 0;
 }
 
-int glh_dma_attach(glh_dma *d, const uint8_t payload[28], const char *config_path, volatile LONG *cancel)
+int glh_dma_attach(glh_dma *d, const uint8_t payload[28], const char *config_path, volatile glh_flag *cancel)
 {
     memset(d, 0, sizeof *d);
     resolve_ntdll();
@@ -352,5 +357,87 @@ fail:
     return -1;
 }
 #else
-#include "linux_dma_attach.inc"
+static int process_matches(uint32_t pid, uint64_t expected)
+{
+    char path[64], line[4096];
+    snprintf(path, sizeof path, "/proc/%u/stat", pid);
+    FILE *f = fopen(path, "r");
+    if (!f) return 0;
+    char *read = fgets(line, sizeof line, f);
+    fclose(f);
+    if (!read) return 0;
+    char *p = strrchr(line, ')');
+    if (!p) return 0;
+    p += 2;
+    for (int field = 3; field < 22; field++) {
+        p = strchr(p, ' ');
+        if (!p) return 0;
+        p++;
+    }
+    return strtoull(p, NULL, 10) == expected;
+}
+
+int glh_dma_attach(glh_dma *d, const uint8_t payload[28], const char *config_path,
+                   volatile glh_flag *cancel)
+{
+    memset(d, 0, sizeof *d);
+    d->cancel = cancel;
+    glh_idle_init(&d->idle);
+    if (!config_path) return -1;
+    FILE *f = NULL;
+    for (int tries = 0; tries < 5000 && !(cancel && *cancel); tries++) {
+        f = fopen(config_path, "r");
+        if (f) break;
+        struct timespec delay = {0, 1000000};
+        nanosleep(&delay, NULL);
+    }
+    if (!f) return -1;
+    char line[512], path[4096];
+    unsigned pid = 0;
+    unsigned long long created = 0, dev = 0, ino = 0, ram = 0;
+    int ok = fgets(line, sizeof line, f) && fgets(path, sizeof path, f)
+        && sscanf(line, "NBT_LINUX_RAM_V1 %u %llu %llu %llu %llu",
+                  &pid, &created, &dev, &ino, &ram) == 5;
+    fclose(f);
+    if (!ok || ram != 0x20000000ull || !process_matches(pid, created)) return -1;
+    path[strcspn(path, "\r\n")] = 0;
+    uint32_t phys = rd_u32(payload), length = rd_u32(payload + 4), version = rd_u32(payload + 8);
+    if (version != 2 || length != DMA_REGION_BYTES || phys < 0x100000u ||
+        (phys & 4095u) || (uint64_t)phys + length > ram) return -1;
+    int fd = open(path, O_RDWR | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return -1;
+    struct stat st;
+    ok = fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_uid == getuid()
+        && !(st.st_mode & 077) && (uint64_t)st.st_dev == dev && (uint64_t)st.st_ino == ino
+        && (uint64_t)st.st_size == ram;
+    long page = sysconf(_SC_PAGESIZE);
+    off_t offset = (off_t)(phys / page * page);
+    size_t delta = phys - (uint64_t)offset;
+    void *mapping = ok ? mmap(NULL, delta + length, PROT_READ | PROT_WRITE, MAP_SHARED, fd, offset) : MAP_FAILED;
+    close(fd);
+    if (mapping == MAP_FAILED) return -1;
+    d->mapping = mapping;
+    d->mapping_length = delta + length;
+    d->remote = (uint8_t *)mapping + delta;
+    d->pid = pid;
+    d->phys = phys;
+    uint8_t hdr[44];
+    if (glh_dma_mem_read(d, 0, hdr, sizeof hdr) ||
+        memcmp(hdr, "NBT_DMA_RING_V2\0", 16) ||
+        rd_u32(hdr + 16) != version || rd_u32(hdr + 20) != length ||
+        rd_u32(hdr + 24) != DMA_RING_CAP || memcmp(hdr + 28, payload + 12, 16)) goto fail;
+    uint32_t value;
+    if (glh_dma_mem_read(d, DMA_OFF_ATTACHED, &value, 4) || value) goto fail;
+    static const uint32_t counters[] = {DMA_OFF_TX_HEAD, DMA_OFF_TX_TAIL, DMA_OFF_RX_HEAD, DMA_OFF_RX_TAIL};
+    for (unsigned i = 0; i < 4; i++)
+        if (read_cursor(d, counters[i], &value) != 1 || value) goto fail;
+    if (!alloc_cache(d)) goto fail;
+    value = 1;
+    if (glh_dma_mem_write(d, DMA_OFF_ATTACHED, &value, 4)) goto fail;
+    glh_log("GLHOST_DMA_ATTACHED pid=%u physical=0x%x bytes=%u bounded_adapter_region=1", pid, phys, length);
+    return 0;
+fail:
+    glh_dma_close(d);
+    return -1;
+}
 #endif

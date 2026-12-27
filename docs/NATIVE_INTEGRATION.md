@@ -1,10 +1,11 @@
 # BMW NBT integrated features
 
-Start `RUN_NBT.cmd`, then **Start BMW emulator**. The integrated profile is
+Run `python launcher.py` (`RUN_NBT.cmd` on Windows or `./run_nbt.sh` on Linux),
+then **Start BMW emulator**. The integrated profile is
 selected by default when its image exists. `viewer.py --original` selects the
 unmodified profile. Restart the launcher to see its updated feature checkbox.
 
-## Verified in the running original HMI
+## Integrated features
 
 - **Vehicle information > Sport displays** is enabled and opens the original
   BMW animated gauges. Power and torque come from `vehicle-state.json` on the
@@ -24,7 +25,10 @@ driving routes require internet. The default position is a Bucharest simulation;
 there is no live GPS connection. Vehicle simulator speed advances an active route.
 Only visible tiles are fetched and cached, with visible OSM attribution.
 
-`tools/RUN_CAR_SIM.cmd` publishes a one-minute vehicle demonstration. For manual
+`tools/RUN_CAR_SIM.cmd` publishes a one-minute vehicle demonstration on Windows.
+On either platform, run
+`python work/graphics-port/hmi-runner/vehicle_sim_cli.py --demo --seconds 60`.
+For manual
 control use `vehicle_sim_cli.py --interactive --output vehicle-state.json` from
 `work/graphics-port/hmi-runner`. Simulated engine data drives the native sport
 gauges; this does not implement a full CAN/MOST vehicle network.
@@ -34,6 +38,10 @@ gauges; this does not implement a full CAN/MOST vehicle network.
 CarPlay connection/startup work is postponed. The phone menu entries and transport
 adapters remain experimental; they are not part of the verified working feature
 set. Android Auto and wireless projection also remain unverified.
+
+Linux phone/Bluetooth transports are outside this port's scope. Their actions
+report an unsupported-platform message before loading Windows transport services.
+The following transport notes describe existing Windows integrations only.
 
 `projection_bridge.py` reuses the existing PlayPort session under
 `G:/mibstd2-emulator/mib2emu` without changing it or exposing its credentials.
@@ -53,8 +61,9 @@ not evidence of a working physical phone connection.
 ## Build and safeguards
 
 Building the integrated image requires 64-bit Python, Pillow for map rendering,
-the existing original firmware image, and Zig 0.15.2 at the path used by
-`work/bridge-v2/build.py`. Run `py -3.12 tools/build_native_profile.py` before
+the existing original firmware image, and native Zig 0.15.2. Zig is discovered
+through `NBT_ZIG`, PATH, the active environment's `ziglang` package, or the
+existing Windows toolchain directory. Run `python tools/build_native_profile.py` before
 starting the launcher. Generated images, local phone state and logs are excluded
 from Git. The optional static hook-contract check additionally requires Capstone
 and the locally extracted HmiMain3D artifact.
@@ -68,14 +77,16 @@ preloads a standalone adapter. Original firmware files remain available.
 
 The adapter checks instruction identities before patching private guest text
 pages. Simulator values and selection events use a dedicated guest mailbox.
-Host memory access validates the owned QEMU process creation time, guest RAM
-bounds, mailbox magic/version and permitted write fields. Gauge updates stay on
-the original UI thread. Static analysis used ELF parsing and Capstone; REA
-registration and native decompiler engines were unavailable.
+Host memory access validates the owned QEMU process lifetime, guest RAM bounds,
+mailbox magic/version and permitted write fields. Windows retains guarded
+process-memory access; Linux maps private file-backed QEMU RAM and checks its
+file identity and layout. Gauge updates stay on the original UI thread.
+See [Linux setup](LINUX.md) for native renderer prerequisites and RAM lifecycle.
 
-`tools/CHECK_HYPERVISOR.cmd` performs the read-only acceleration diagnostic.
-This PC reported BIOS virtualization enabled and no active Windows hypervisor;
-the actual QEMU WHPX probe failed, so it uses TCG. No Windows features were changed.
+`python tools/check_runtime.py` performs the shared read-only acceleration
+diagnostic, including the existing WHPX diagnostic on Windows. Automatic mode
+prefers usable hardware acceleration; an explicit `--accelerator tcg` selects
+the current firmware with software CPU emulation, not the legacy profile.
 
 ## Checks
 
@@ -106,22 +117,22 @@ The regression suite executes the emitted x86 instructions and the adapted
 QNX store block in Unicorn against synthetic counters. It requires no firmware,
 QEMU, GPU, or Windows hypervisor. Unicorn is a test-only dependency:
 
-```powershell
-py -3 -m pip install unicorn
-py -3 tools/test_clock_adapter.py -v
+```sh
+python -m pip install -r requirements-dev.txt
+python tools/test_clock_adapter.py -v
 ```
 
 Coverage includes the exact 2^32 boundary, 4.3/5/10 GHz, both supported APIC
 clock sources, long sample deltas, TSC wraparound, preserved registers, and
-rejection of changed startup instructions. Ordinary WHPX and TCG operation
+rejection of changed startup instructions. Ordinary WHPX, KVM and TCG operation
 do not require `icount` as a workaround for this overflow.
 
 ### Integration checks
 
-```powershell
-py -3 -m unittest discover -s work/graphics-port/hmi-runner/tests -q
-py -3 tools/test_native_sports_contract.py -q
-py -3 tools/test_repack_nbt_ifs.py -q
+```sh
+python -m unittest discover -s work/graphics-port/hmi-runner/tests -q
+python tools/test_native_sports_contract.py -q
+python tools/test_repack_nbt_ifs.py -q
 ```
 
 Runtime evidence and screenshots stay in ignored `outputs/native-integration/`

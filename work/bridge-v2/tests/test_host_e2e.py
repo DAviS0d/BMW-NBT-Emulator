@@ -15,7 +15,8 @@ import threading
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REPO = os.path.abspath(os.path.join(ROOT, "..", ".."))
-EXE = os.environ.get("NBT_GLHOST", os.path.join(ROOT, "host", "nbt-glhost-v2.exe"))
+EXE = os.environ.get("NBT_GLHOST", os.path.join(
+    ROOT, "host", "nbt-glhost-v2.exe" if os.name == "nt" else "nbt-glhost-v2"))
 ANGLE_BIN = os.path.join(REPO, "work", "graphics-port", "host", "angle", "angle-x64", "bin")
 
 FAILS = []

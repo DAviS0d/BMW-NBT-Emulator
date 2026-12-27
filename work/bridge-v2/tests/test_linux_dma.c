@@ -21,7 +21,7 @@ int main(void) {
         expected[i]=(uint8_t)(i*7);
         region[DMA_OFF_TX_RING+(uint32_t)(start+i)%DMA_RING_CAP]=expected[i];
     }
-    volatile LONG cancel=0; glh_dma d;
+    volatile glh_flag cancel=0; glh_dma d;
     assert(glh_dma_open_local(&d,region,&cancel)==0);
     uint32_t value=123;
     assert(glh_dma_mem_write(&d,0,&value,4)==-GLH_EPERM);

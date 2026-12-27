@@ -102,6 +102,8 @@ class AndroidSurface:
         self.capture_path = Path(__file__).resolve().parents[3] / 'outputs/NBT_launcher/android-auto-frame.png'
 
     def start(self):
+        if os.name != 'nt':
+            raise RuntimeError('Android Auto transport is currently supported only on Windows.')
         adb, dhu = find_tools(self.report)
         result = subprocess.run([str(adb),'devices'], capture_output=True, text=True, timeout=10,
                                 creationflags=subprocess.CREATE_NO_WINDOW)

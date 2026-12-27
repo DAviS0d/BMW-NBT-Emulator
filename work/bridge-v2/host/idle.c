@@ -3,6 +3,7 @@
  */
 #include "glh.h"
 
+#ifdef _WIN32
 #ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
 #define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
 #endif
@@ -51,3 +52,18 @@ void glh_idle_close(glh_idle *w)
     if (w->timer) CloseHandle(w->timer);
     w->timer = NULL;
 }
+#else
+void glh_idle_init(glh_idle *w) { clock_gettime(CLOCK_MONOTONIC, &w->last_activity); }
+void glh_idle_touch(glh_idle *w) { glh_idle_init(w); }
+void glh_idle_wait(glh_idle *w)
+{
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    int64_t elapsed = (now.tv_sec - w->last_activity.tv_sec) * 1000000000ll
+                    + now.tv_nsec - w->last_activity.tv_nsec;
+    if (elapsed < 3000000) { glh_spin(); return; }
+    struct timespec delay = { 0, 1000000 };
+    nanosleep(&delay, NULL);
+}
+void glh_idle_close(glh_idle *w) { (void)w; }
+#endif

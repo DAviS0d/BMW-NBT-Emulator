@@ -8,6 +8,7 @@ import subprocess
 import threading
 import time
 from stdio_socket_bridge import SocketRendererBridge
+from runtime_platform import NO_WINDOW
 
 
 class NativeSocketRendererBridge(SocketRendererBridge):
@@ -30,7 +31,7 @@ class NativeSocketRendererBridge(SocketRendererBridge):
         # reader so the original renderer cleanup and exit can complete.
         self.process = subprocess.Popen(self.command, cwd=self.renderer.parent,
             stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-            bufsize=0, env=env, creationflags=subprocess.CREATE_NO_WINDOW)
+            bufsize=0, env=env, creationflags=NO_WINDOW)
         self.started = time.monotonic()
         thread = threading.Thread(target=self._stderr, name='native-renderer-stderr', daemon=True)
         self.threads.append(thread)
@@ -80,7 +81,7 @@ class NativeSocketRendererBridge(SocketRendererBridge):
         result['kind'] = 'NATIVE_LOCALHOST_RENDERER_CONNECTION'
         if 'GLHOST_DMA_CONFIG' in self.extra_env:
             result['kind'] = 'BOUNDED_GUEST_DMA_RENDERER_CONNECTION'
-            result['dma_counts'] = self.native_dma_counts
+            result['dma_counts'] = getattr(self, 'native_dma_counts', (0, 0))
         result['protocol_capture_enabled'] = False
         result['native_byte_counts_seen'] = getattr(self, 'native_counts_seen', False)
         if self.log_dir.exists():

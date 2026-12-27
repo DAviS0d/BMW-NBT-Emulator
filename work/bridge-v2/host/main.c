@@ -3,10 +3,10 @@
  */
 #include "glh.h"
 #include <stdio.h>
+#include <fcntl.h>
 #ifdef _WIN32
 #include <io.h>
 #endif
-#include <fcntl.h>
 
 int main(void)
 {
@@ -19,6 +19,7 @@ int main(void)
     glh_channel *ch = NULL;
     int rc = glh_channel_open(&ch);
     if (rc != 0) {
+        glh_channel_shutdown(ch);
         fflush(stderr);
         return rc;
     }

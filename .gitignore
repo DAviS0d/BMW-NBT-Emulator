@@ -31,3 +31,9 @@ outputs/live-cockpit/
 work/bridge-v2/ifs/*.before-*.ifs
 outputs/native-integration/build-*/*
 !outputs/native-integration/build-*/native.ifs
+
+# Linux: virtual environment, native builds and guest RAM backing files
+.venv/
+work/bridge-v2/host/nbt-glhost-v2
+work/bridge-v2/tests/ring_harness
+*.ram

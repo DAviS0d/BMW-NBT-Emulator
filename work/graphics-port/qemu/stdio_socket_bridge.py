@@ -14,6 +14,7 @@ import subprocess
 import threading
 import time
 from pathlib import Path
+from runtime_platform import NO_WINDOW
 
 
 def write_all(stream, data):
@@ -58,7 +59,7 @@ class SocketRendererBridge:
         self.process = subprocess.Popen(self.command, cwd=self.renderer.parent,
                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                         stderr=subprocess.PIPE, bufsize=0, env=env,
-                                        creationflags=subprocess.CREATE_NO_WINDOW)
+                                        creationflags=NO_WINDOW)
         deadline = time.monotonic() + connect_timeout
         try:
             while True:

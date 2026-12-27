@@ -81,7 +81,12 @@ class Runtime:
         self.qemu = subprocess.Popen(command, stdin=subprocess.DEVNULL,
                                      stdout=self.log('qemu-stdout.log'), stderr=self.log('qemu-stderr.log'))
         config = self.folder / 'dma-linux.txt'
-        config.write_text(f'{self.qemu.pid} 20000000 {process_ticks(self.qemu.pid):x} {ram}\n')
+        backing = ram.stat()
+        # Same descriptor as work/graphics-port/qemu/shared_ram.py; replaced atomically for the renderer.
+        temporary = config.with_suffix('.tmp')
+        temporary.write_text(f'NBT_LINUX_RAM_V1 {self.qemu.pid} {process_ticks(self.qemu.pid)} '
+                             f'{backing.st_dev} {backing.st_ino} {backing.st_size}\n{ram}\n')
+        temporary.replace(config)
         env = dict(os.environ, GLHOST_QEMU_PORT=str(graphics), GLHOST_DMA_CONFIG=str(config),
                    MHI2_GL_FRAME=str(self.frame), MHI2_SHADER_CACHE=str(assets / 'shader-cache'),
                    EGL_PLATFORM='surfaceless')

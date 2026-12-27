@@ -35,7 +35,10 @@ class MailboxTests(unittest.TestCase):
             ctypes.cast(actual,ctypes.POINTER(ctypes.c_size_t))[0]=size
             return 1
         self.kernel.WriteProcessMemory.side_effect=write
-        with patch('native_mailbox.ctypes.WinDLL',return_value=self.kernel):
+        self.platform = patch('native_mailbox.WINDOWS', True)
+        self.platform.start()
+        self.addCleanup(self.platform.stop)
+        with patch('native_mailbox.ctypes.WinDLL',return_value=self.kernel, create=True):
             self.mailbox=NativeMailbox(folder)
         self.addCleanup(self.mailbox.close)
 

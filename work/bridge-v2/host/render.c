@@ -179,17 +179,14 @@ static int reply(const void *p, size_t n) { prof_replies++; return glh_channel_w
 /* MHI2_GL_PROFILE: one line per second - time waiting for the guest vs executing, top ops by time */
 static struct {
     int on;
-    LARGE_INTEGER f, start;
-    double wait, exec, op_t[256];
+    double start, wait, exec, op_t[256];
     uint32_t op_n[256], records, frames;
     uint64_t bytes;
 } PF;
 
-static double pf_now(void) { LARGE_INTEGER t; QueryPerformanceCounter(&t); return (double)t.QuadPart / (double)PF.f.QuadPart; }
-
 static void pf_flush(double now)
 {
-    double span = now - (double)PF.start.QuadPart / (double)PF.f.QuadPart;
+    double span = now - PF.start;
     if (span < 1.0) return;
     if (PF.records) {
         char top[400]; int at = 0; top[0] = 0;
@@ -206,7 +203,7 @@ static void pf_flush(double now)
     }
     memset(PF.op_t, 0, sizeof PF.op_t); memset(PF.op_n, 0, sizeof PF.op_n);
     PF.wait = PF.exec = 0; PF.records = PF.frames = 0; PF.bytes = 0; prof_replies = 0;
-    QueryPerformanceCounter(&PF.start);
+    PF.start = glh_now();
 }
 
 /* ------------------------------------------------------------------ hidden-call helpers (section 5.9) */
@@ -800,8 +797,7 @@ int glh_render_session(glh_channel *ch)
     R.shader_dir = (sd && *sd) ? sd : NULL;
     R.trace = getenv("MHI2_GL_TRACE") != NULL;
     PF.on = getenv("MHI2_GL_PROFILE") != NULL;
-    QueryPerformanceFrequency(&PF.f);
-    QueryPerformanceCounter(&PF.start);
+    PF.start = glh_now();
     R.dump_clients = getenv("MHI2_GL_DUMP_CLIENTS") != NULL;
     const char *cap = getenv("MHI2_GL_CAPTURE");
     if (cap && *cap) R.capture = fopen(cap, "wb");
@@ -812,7 +808,7 @@ int glh_render_session(glh_channel *ch)
     int end = RUN_ON;
     while (end == RUN_ON) {
         uint8_t hdr[8];
-        double t0 = PF.on ? pf_now() : 0;
+        double t0 = PF.on ? glh_now() : 0;
         if (!glh_channel_read_exact(ch, hdr, 8)) { end = END_BREAK; break; }
         uint32_t op = rd_u32(hdr), len = rd_u32(hdr + 4);
         if (len > RECORD_LIMIT) { end = END_BREAK; break; }
@@ -824,7 +820,7 @@ int glh_render_session(glh_channel *ch)
             payload_cap = need;
         }
         if (len && !glh_channel_read_exact(ch, payload, len)) { end = END_BREAK; break; }
-        double t1 = PF.on ? pf_now() : 0;
+        double t1 = PF.on ? glh_now() : 0;
         if (R.capture) {
             fwrite(hdr, 1, 8, R.capture);
             if (len) fwrite(payload, 1, len, R.capture);
@@ -841,7 +837,7 @@ int glh_render_session(glh_channel *ch)
         if (needs_client(op)) select_client();
         end = execute(op, payload, len);
         if (PF.on) {
-            double t2 = pf_now();
+            double t2 = glh_now();
             PF.wait += t1 - t0;
             PF.exec += t2 - t1;
             PF.op_t[op & 255] += t2 - t1;
